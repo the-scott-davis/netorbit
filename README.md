@@ -36,6 +36,7 @@ Install it, click Submit, and NetOrbit draws the best map your network can tell 
   - **Managed switches with SNMP:** NetOrbit reads their MAC address tables and works out which switch port, and so which access point, every device is behind. No port mapping needed.
   - **Grandstream GWN access points with SNMP:** NetOrbit reads each access point's own Wi-Fi client list, so every wireless client shows under the access point it is connected to.
   - **UniFi**, and other integrations that report which access point each client uses (Netgear/Orbi's per-device "connected AP" sensors, for example).
+  - **ASUS AiMesh with the AsusRouter integration:** NetOrbit reads which AiMesh unit each client is on, the router or a satellite.
 - **Lets you place the rest, three ways:**
   1. **Drag and drop on the card.** Tap *Edit layout*, drag a device onto its hub, or tap it for *Move to*, *Make it a hub* and *Automatic*. To move a hub (a switch from the router to an access point, say), tap the hub in Edit layout and pick *Connected to*.
   2. **Paste a client list.** Copy the client list from an access point's web page or a mesh app, paste it into NetOrbit, pick the hub. Done.
@@ -104,9 +105,10 @@ Tip for two devices that look the same, such as two from the same maker: power o
 | UniFi with the UniFi integration | Automatically | Automatically (wireless clients) |
 | Managed switches with SNMP on | Automatically | Automatically (wired and wireless, through the switch port) |
 | Netgear/Orbi with the Netgear integration | Suggested | Automatically, once you enable its "connected AP" sensors |
+| ASUS AiMesh with the AsusRouter integration | Automatically | Automatically (wireless clients, and cabled ones on a satellite that no switch table places) |
 | eero, Google/Nest Wifi, Deco, Velop, ISP routers | Suggested | By you: drag and drop, paste a list, or an AI assistant |
 
-From Home Assistant 2026.11, the UniFi integration adds new clients' device trackers turned off. NetOrbit reads a wireless client's access point from its tracker, so turn on the trackers of the clients you want placed.
+From Home Assistant 2026.11, the UniFi integration adds new clients' device trackers turned off, and some of AsusRouter's trackers are off too. NetOrbit reads a client's access point or AiMesh unit from its tracker, so turn on the trackers of the clients you want placed.
 
 How to turn each of these on, step by step: [docs/SETUP.md](docs/SETUP.md).
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from enum import Enum
+
 import pytest
 import voluptuous as vol
 
@@ -10,6 +12,7 @@ from homeassistant.helpers import llm
 
 from custom_components.netorbit.const import DOMAIN
 from custom_components.netorbit.snmp import ProbeResult
+from custom_components.netorbit.sources import client_access_points, client_wired_nodes
 
 from .conftest import GATEWAY
 from .test_integration import _entry, _node_states, _setup, _summary
@@ -298,6 +301,107 @@ async def test_controller_placement(hass: HomeAssistant, fake_net) -> None:
     tv = next(n for n in _node_states(hass).values() if n.attributes["mac"] == TV_MAC.upper())
     assert tv.attributes["link"] == "hub:hall_ap"
     assert tv.attributes["placement"] == "controller"
+
+
+class _AsusConnection(str, Enum):
+    """How AsusRouter writes ``connection_type`` while it runs: an enum over plain text."""
+
+    WIRED = "wired"
+    WLAN_5G = "5ghz"
+
+
+async def test_asusrouter_places_clients_under_their_aimesh_unit(hass: HomeAssistant, fake_net) -> None:
+    fake_net.alive = {GATEWAY, "192.0.2.6", "192.0.2.10", "192.0.2.11", "192.0.2.12"}
+    fake_net.arp = {GATEWAY: GW_MAC, "192.0.2.6": MESH_MAC, "192.0.2.10": TV_MAC, "192.0.2.11": MAYBE_MAC, "192.0.2.12": NAS_MAC}
+    fake_net.dns = {"192.0.2.10": "living-room-tv.lan", "192.0.2.11": "printer.lan", "192.0.2.12": "nas.lan"}
+    # AsusRouter names the AiMesh unit each client is on in `node`: the router itself or a satellite.
+    hass.states.async_set("device_tracker.tv", "home", {"mac": TV_MAC, "node": MESH_MAC, "connection_type": _AsusConnection.WLAN_5G})
+    hass.states.async_set("device_tracker.nas", "home", {"mac": NAS_MAC, "node": MESH_MAC, "connection_type": _AsusConnection.WIRED})
+    # A restored state has the type as plain text, and the unit can be the router.
+    hass.states.async_set("device_tracker.printer", "home", {"mac": MAYBE_MAC, "node": GW_MAC.upper(), "connection_type": "2ghz"})
+    entry = _entry("auto")
+    await _setup(hass, entry)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+
+    # Clients connect through the satellite, so it became a hub without being asked.
+    satellite = next(h for h in entry.options["hubs"] if h.get("mac") == MESH_MAC)
+    assert satellite["type"] == "access_point"
+    assert len(entry.options["hubs"]) == 2  # the router and the satellite, nothing else
+    nodes = _node_states(hass)
+    for name in ("living-room-tv", "nas"):
+        assert nodes[name].attributes["link"] == f"hub:{satellite['id']}"
+        assert nodes[name].attributes["placement"] == "controller"
+    assert nodes["printer"].attributes["link"] == "hub:gateway"
+    assert nodes["printer"].attributes["placement"] == "controller"
+
+    # A cabled client that goes away keeps its place, as a wireless one does.
+    hass.states.async_set("device_tracker.nas", "not_home", {"mac": NAS_MAC, "connection_type": "disconnected"})
+    await entry.runtime_data.async_refresh()
+    assert _node_states(hass)["nas"].attributes["link"] == f"hub:{satellite['id']}"
+
+
+async def test_asusrouter_cable_into_the_router_places_nothing(hass: HomeAssistant, fake_net) -> None:
+    fake_net.alive = {GATEWAY, "192.0.2.6", "192.0.2.10", "192.0.2.12"}
+    fake_net.arp = {GATEWAY: GW_MAC, "192.0.2.6": MESH_MAC, "192.0.2.10": TV_MAC, "192.0.2.12": NAS_MAC}
+    fake_net.dns = {"192.0.2.10": "living-room-tv.lan", "192.0.2.12": "nas.lan"}
+    hass.states.async_set("device_tracker.tv", "home", {"mac": TV_MAC, "node": MESH_MAC, "connection_type": "5ghz"})
+    # Cabled to the router is all AsusRouter says about the NAS: nothing a client under the router needs.
+    hass.states.async_set("device_tracker.nas", "home", {"mac": NAS_MAC, "node": GW_MAC, "connection_type": "wired"})
+    entry = _entry("auto")
+    await _setup(hass, entry)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    satellite = next(h for h in entry.options["hubs"] if h.get("mac") == MESH_MAC)
+    nodes = _node_states(hass)
+    assert nodes["living-room-tv"].attributes["link"] == f"hub:{satellite['id']}"
+    assert nodes["nas"].attributes["link"] == "hub:gateway"
+    assert nodes["nas"].attributes["placement"] == "none"
+
+    # AsusRouter loses track of the satellite's clients and calls the TV cabled to the router.
+    # A TV on Wi-Fi did not grow a cable, so it stays where it was last seen.
+    hass.states.async_set("device_tracker.tv", "home", {"mac": TV_MAC, "node": GW_MAC, "connection_type": "wired"})
+    await entry.runtime_data.async_refresh()
+    tv = _node_states(hass)["living-room-tv"]
+    assert tv.attributes["link"] == f"hub:{satellite['id']}"
+    assert tv.attributes["placement"] == "controller"
+
+    # Told the TV is on the router's own radio, NetOrbit moves it: that is a real answer.
+    hass.states.async_set("device_tracker.tv", "home", {"mac": TV_MAC, "node": GW_MAC, "connection_type": "2ghz"})
+    await entry.runtime_data.async_refresh()
+    tv = _node_states(hass)["living-room-tv"]
+    assert tv.attributes["link"] == "hub:gateway"
+    assert tv.attributes["placement"] == "controller"
+
+
+async def test_switch_table_beats_asusrouter_wired_unit(hass: HomeAssistant, fake_net) -> None:
+    _network(fake_net)
+    # AsusRouter only knows the NAS is cabled to the router. The switch's table knows the port.
+    hass.states.async_set("device_tracker.nas", "home", {"mac": NAS_MAC, "node": GW_MAC, "connection_type": "wired"})
+    entry = _entry("auto")
+    await _setup(hass, entry)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    nas = _node_states(hass)["nas"]
+    assert nas.attributes["link"] == "hub:core_switch"
+    assert nas.attributes["placement"] == "snmp"
+
+
+async def test_asusrouter_node_is_only_read_from_a_connected_client(hass: HomeAssistant) -> None:
+    # Away, so `node` is old news.
+    hass.states.async_set("device_tracker.away", "not_home", {"mac": TV_MAC, "node": MESH_MAC, "connection_type": "5ghz"})
+    # Other integrations use `node` for a name or a number.
+    hass.states.async_set("device_tracker.named", "home", {"mac": NAS_MAC, "node": "attic", "connection_type": "5ghz"})
+    hass.states.async_set("device_tracker.numbered", "home", {"mac": MAYBE_MAC, "node": 7, "connection_type": "wired"})
+    # No connection type: not AsusRouter's tracker, so wired or wireless is unknown.
+    hass.states.async_set("device_tracker.bare", "home", {"mac": SW_MAC, "node": MESH_MAC})
+    assert client_access_points(hass) == {}
+    assert client_wired_nodes(hass) == {}
+
+    hass.states.async_set("device_tracker.away", "home", {"mac": TV_MAC, "node": MESH_MAC, "connection_type": "5ghz"})
+    hass.states.async_set("device_tracker.bare", "home", {"mac": SW_MAC, "node": MESH_MAC, "connection_type": "wired"})
+    assert client_access_points(hass) == {TV_MAC: MESH_MAC}
+    assert client_wired_nodes(hass) == {SW_MAC: MESH_MAC}
 
 
 def _data(result):

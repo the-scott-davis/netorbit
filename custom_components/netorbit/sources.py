@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .detect import NETWORK_DOMAINS
@@ -156,17 +157,44 @@ def ping_names_by_ip(hass: HomeAssistant) -> dict[str, str]:
     return out
 
 
+# A MAC written out in full. `node` is a common attribute name, so anything looser could
+# take another integration's node id or name for a mesh unit.
+_FULL_MAC_RE = re.compile(r"^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$", re.IGNORECASE)
+
+
+def _mesh_node(state: State) -> tuple[str | None, bool]:
+    """(mesh unit mac, wired) from a tracker that names the unit its client is on.
+
+    AsusRouter's trackers carry ``node``, the MAC of the AiMesh unit (the router itself or a
+    satellite), next to ``connection_type``: ``wired`` or a Wi-Fi band. The type is an enum
+    while that integration runs and plain text on a restored state.
+    """
+    node = state.attributes.get("node")
+    kind = state.attributes.get("connection_type")
+    if not isinstance(node, str) or not _FULL_MAC_RE.match(node.strip()) or kind is None:
+        return None, False
+    kind = str(getattr(kind, "value", kind)).lower()
+    return normalize_mac(node), kind == "wired"
+
+
 def client_access_points(hass: HomeAssistant) -> dict[str, str]:
     """{client mac: AP mac} from integrations that know which AP each client uses.
 
     * Any device_tracker exposing ``mac`` and ``ap_mac`` attributes (UniFi does).
+    * AsusRouter's trackers, for wireless clients: ``node`` is the AiMesh unit they are on.
+      Its wired clients are in `client_wired_nodes`.
     * Netgear's per-device ``conn_ap_mac`` sensors (Orbi and other mesh routers).
     """
     out: dict[str, str] = {}
     for state in hass.states.async_all("device_tracker"):
-        ap = normalize_mac(state.attributes.get("ap_mac"))
         mac = normalize_mac(state.attributes.get("mac"))
-        if ap and mac and state.state == "home":
+        if not mac or state.state != "home":
+            continue
+        ap = normalize_mac(state.attributes.get("ap_mac"))
+        if not ap:
+            node, wired = _mesh_node(state)
+            ap = None if wired else node
+        if ap:
             out[mac] = ap
 
     ent_reg = er.async_get(hass)
@@ -185,6 +213,25 @@ def client_access_points(hass: HomeAssistant) -> dict[str, str]:
             mac = normalize_mac(value) if kind == dr.CONNECTION_NETWORK_MAC else None
             if mac:
                 out[mac] = ap
+    return out
+
+
+def client_wired_nodes(hass: HomeAssistant) -> dict[str, str]:
+    """{client mac: mesh unit mac} for clients on a cable, from AsusRouter's trackers.
+
+    A cable into a mesh unit says less than a switch's address table does: the client may sit
+    behind a switch on that unit's port. So these are kept apart from `client_access_points`
+    and only place a client that no switch table places. The coordinator leaves out a cable
+    into the router itself, which is also what AsusRouter reports for a client it lost track of.
+    """
+    out: dict[str, str] = {}
+    for state in hass.states.async_all("device_tracker"):
+        mac = normalize_mac(state.attributes.get("mac"))
+        if not mac or state.state != "home":
+            continue
+        node, wired = _mesh_node(state)
+        if node and wired:
+            out[mac] = node
     return out
 
 

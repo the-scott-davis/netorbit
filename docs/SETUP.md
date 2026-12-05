@@ -11,6 +11,7 @@ NetOrbit draws a map the moment you add it. How much of it is right on its own d
 | UniFi | Add Home Assistant's UniFi Network integration | Every wireless client placed under its access point, with names |
 | Managed switches | Turn on SNMP (below) | Every device placed under the switch, and the access point, it really connects through |
 | Netgear or Orbi | Add the Netgear integration and turn on its "connected AP" sensors | Clients placed under the right satellite |
+| ASUS AiMesh | Add the AsusRouter integration and turn on the trackers of the clients you want placed | Clients placed under the AiMesh unit they are on |
 | eero, Google/Nest Wifi, Deco, Velop, an ISP router | Nothing to turn on, these don't share it | Use the quick manual steps at the bottom |
 
 You can mix these. Anything you place by hand always wins over automatic placement.
@@ -21,7 +22,8 @@ If Home Assistant already has an integration for your router or Wi-Fi system, Ne
 
 - **UniFi Network:** which access point each wireless client is on, plus the client names you see in UniFi. NetOrbit adds your UniFi access points as hubs automatically.
 - **Netgear / Orbi:** the Netgear integration creates a "connected AP" sensor per device, turned off by default. Turn them on (Settings > Devices & services > Netgear > entities, show disabled, enable the ones you want) and NetOrbit uses them.
-- **Fritz!Box, ASUS, OpenWrt, MikroTik, Keenetic and other router integrations:** these give NetOrbit device names, even when they don't say which access point a device is on.
+- **ASUS AiMesh:** the [AsusRouter](https://github.com/Vaskivskyi/ha-asusrouter) custom integration says which AiMesh unit each client is on, the router or a satellite. NetOrbit places every client under its unit and adds the satellites as hubs automatically. Cabled clients on a satellite are placed too, unless a managed switch's address table (below) already says which port they are on. AsusRouter sometimes reports a satellite's clients as cabled to the router for a while; NetOrbit takes no placement from that and leaves such a client where it last was. A client is only placed while its device tracker is turned on, and some of AsusRouter's trackers start turned off: turn them on under Settings > Devices & services > AsusRouter > entities (show disabled). Home Assistant's built-in ASUSWRT integration doesn't say which unit a client is on.
+- **Fritz!Box, ASUSWRT, OpenWrt, MikroTik, Keenetic and other router integrations:** these give NetOrbit device names, even when they don't say which access point a device is on.
 
 ## 2. Turn on SNMP on managed switches
 

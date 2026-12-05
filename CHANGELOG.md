@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **ASUS AiMesh through the AsusRouter integration.** NetOrbit reads which AiMesh unit each client is on from the device trackers of the [AsusRouter](https://github.com/Vaskivskyi/ha-asusrouter) custom integration (their `node` attribute) and places the client under that unit, the router or a satellite. Satellites that clients connect through are added as hubs. Cabled clients on a satellite are placed too, unless a managed switch's address table already says which port they are on. A cable into the router itself places nothing, because AsusRouter also reports that for a client it has lost track of; such a client stays where it was last placed. Only trackers that are turned on count. Tried on one AiMesh network with AsusRouter 0.40.2 so far, so reports are welcome.
+
 ## 0.4.0b1
 
 ### Added
