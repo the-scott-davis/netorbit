@@ -3,9 +3,9 @@
 ## Unreleased
 
 ### Fixed
-- **Turning on Prefer DNS and Bonjour names no longer renames what is already on the map** (#106). NetOrbit saves the moment it is first turned on: everything on the map then keeps its name, and only devices found afterwards get the network's name. Turning it off and on again doesn't move that moment. Hub names NetOrbit made up (*Router*, *Acme switch 53:0C*) still switch to the network's name, but a hub named by another integration no longer does. A hostname that is a serial number counts as no name.
-- **"localhost" is no longer taken for a device's name** (#104). Some TVs announce themselves that way over Bonjour. A saved one is dropped on upgrade, and names are looked up again.
-- **A name you typed in Home Assistant's device settings always wins** over the network's name, for devices and hubs, whatever Prefer DNS is set to (#104).
+- **Turning on Prefer DNS and Bonjour names no longer renames what is already on the map** (#106). NetOrbit saves the moment it is first turned on: everything on the map then keeps its name, and only devices found while it is on get the network's name. Turning it off and on again renames nothing. If you turned it on in 0.4.0b1, devices already on your map go back to the names they had before. Hub names NetOrbit made up (*Router*, *Acme switch 53:0C*, or *Device 53:0C* for a hub made from a device) still switch to the network's name, but a hub named by another integration no longer does. A hostname that is a serial number counts as no name.
+- **"localhost" is no longer taken for a device's name** (#104). Some TVs announce themselves that way over Bonjour. A saved one is dropped on upgrade, a hub that was named "localhost" gets the name NetOrbit would give it now, and names are looked up again.
+- **A name you typed in Home Assistant's device settings always wins** over the network's name, for devices and hubs, whatever Prefer DNS is set to. Only a name you typed in NetOrbit beats it (#104).
 
 ## 0.4.0b1
 

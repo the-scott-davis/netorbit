@@ -651,14 +651,42 @@ async def test_prefer_dns_names(hass: HomeAssistant, fake_net, freezer: FrozenDa
     await hass.async_block_till_done()
     assert "Hall Printer" in _node_states(hass)
 
-    # Off and on again: the saved moment stays, so nothing already there is renamed later.
-    for on in (False, True):
-        freezer.tick(timedelta(minutes=1))
-        hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": on})
-        await hass.async_block_till_done()
+    # Off, a device turns up, then on again: the saved moment stays, and neither the device found
+    # while it was off nor anything else already there is renamed.
+    freezer.tick(timedelta(minutes=1))
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": False})
+    await hass.async_block_till_done()
+    MAC_F = "00:00:5e:00:53:0f"
+    fake_net.alive.add("192.0.2.15")
+    fake_net.arp["192.0.2.15"] = MAC_F
+    fake_net.dns["192.0.2.15"] = "tablet-kim.home.example"
+    hass.states.async_set("device_tracker.f", "home", {"mac": MAC_F, "friendly_name": "Kitchen Tablet"})
+    freezer.tick(timedelta(minutes=1))
+    await hass.services.async_call(DOMAIN, "scan_now", {}, blocking=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "Kitchen Tablet" in _node_states(hass)
+    freezer.tick(timedelta(minutes=1))
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": True})
+    await hass.async_block_till_done()
     assert coord._prefer_dns_since == since
     nodes = _node_states(hass)
-    assert {"Hall Printer", "laptop-ana"} <= set(nodes)
+    assert {"Hall Printer", "laptop-ana", "Kitchen Tablet"} <= set(nodes)
+
+
+async def test_prefer_dns_names_a_device_found_in_the_same_refresh(hass: HomeAssistant, fake_net) -> None:
+    """A device the refresh right after turning the option on finds counts as found after it."""
+    fake_net.alive = {GATEWAY}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01"}
+    entry = _entry("auto")
+    await _setup(hass, entry)
+    fake_net.alive.add("192.0.2.13")
+    fake_net.arp["192.0.2.13"] = "00:00:5e:00:53:0d"
+    fake_net.dns["192.0.2.13"] = "laptop-ana.home.example"
+    hass.states.async_set("device_tracker.d", "home", {"mac": "00:00:5e:00:53:0d", "friendly_name": "Office Laptop"})
+    entry.runtime_data.request_sweep()
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": True})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "laptop-ana" in _node_states(hass)
 
 
 async def test_prefer_dns_hub_names(hass: HomeAssistant, fake_net) -> None:
@@ -679,6 +707,64 @@ async def test_prefer_dns_hub_names(hass: HomeAssistant, fake_net) -> None:
     names = set(_node_states(hass))
     assert {"Core Switch", "ap-hall"} <= names
     assert "Acme access point 53:21" not in names and "sw-core" not in names
+
+
+async def test_hub_names_from_devices_localhost_and_ha(hass: HomeAssistant, fake_net) -> None:
+    """A hub made from a device keeps a made-up device name only until the network has a better
+    one; a hub 0.4.0b1 named "localhost" is renamed; a name typed in Home Assistant wins for hubs,
+    with Prefer DNS off too (#104, #106)."""
+    from homeassistant.helpers import device_registry as dr
+
+    macs = {n: f"00:00:5e:00:53:{n}" for n in ("30", "31", "32", "33")}
+    fake_net.alive = {GATEWAY, *(f"192.0.2.{n}" for n in macs)}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", **{f"192.0.2.{n}": m for n, m in macs.items()}}
+    fake_net.dns = {"192.0.2.30": "ap-garage.home.example"}
+    other = MockConfigEntry(domain="test", title="Switches")
+    other.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    dev = dev_reg.async_get_or_create(
+        config_entry_id=other.entry_id, connections={(dr.CONNECTION_NETWORK_MAC, macs["32"])}, name="SW-8"
+    )
+    dev_reg.async_update_device(dev.id, name_by_user="Garage switch")
+
+    def hub(n, name, **kw):
+        return {"id": f"h{n}", "name": name, "host": f"192.0.2.{n}", "mac": macs[n], "type": "switch", "parent": "gateway", **kw}
+
+    hubs = [
+        {"id": "gateway", "name": "Router", "host": GATEWAY, "type": "router", "parent": None, "name_auto": True},
+        hub("30", "Device 53:30", source="manual", name_auto=True),  # made from a device with no name
+        hub("31", "localhost", source="detected", name_auto=True),  # what 0.4.0b1 could store
+        hub("32", "Acme switch 53:32", source="detected", name_auto=True),
+        hub("33", "Rack switch", source="manual", name_auto=False),
+    ]
+    entry = _entry("auto", hubs=hubs, auto_hubs=False)
+    await _setup(hass, entry)
+    names = set(_node_states(hass))
+    # Prefer DNS off: the made-up device name stays, localhost goes, the HA name wins, the typed name stays.
+    assert {"Device 53:30", "Switch 53:31", "Garage switch", "Rack switch"} <= names
+    assert "localhost" not in names
+
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": True})
+    await hass.async_block_till_done()
+    names = set(_node_states(hass))
+    assert {"ap-garage", "Switch 53:31", "Garage switch", "Rack switch"} <= names
+
+
+async def test_prefer_dns_survives_a_naive_timestamp(hass: HomeAssistant, fake_net, hass_storage) -> None:
+    """A stored first_seen without a time zone (edited by hand, say) doesn't break the refresh."""
+    fake_net.alive = {GATEWAY, "192.0.2.11"}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", "192.0.2.11": MAC_B}
+    entry = _entry("auto", prefer_dns_names=True)
+    entry.add_to_hass(hass)
+    hass_storage[f"{DOMAIN}.{entry.entry_id}"] = {
+        "version": 1, "minor_version": 1, "key": f"{DOMAIN}.{entry.entry_id}",
+        "data": {"initialized": True, "prefer_dns_since": "2026-01-01T00:00:00",
+                 "seen": {MAC_B: {"mac": MAC_B, "ip": "192.0.2.11", "discovered": True, "first_seen": "2026-02-01T00:00:00"}}},
+    }
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data.last_update_success
+    assert "Device 53:0B" in _node_states(hass)
 
 
 async def test_localhost_and_ha_names(hass: HomeAssistant, fake_net, hass_storage) -> None:

@@ -194,6 +194,14 @@ def generated_hub_name(name: str | None) -> bool:
     return bool(name and _GENERATED_HUB_NAME.fullmatch(name))
 
 
+def _parse_time(value: str | None) -> datetime | None:
+    """A stored timestamp as an aware UTC datetime, or None when missing or unreadable."""
+    parsed = dt_util.parse_datetime(value) if isinstance(value, str) else None
+    if parsed is None:
+        return None
+    return dt_util.as_utc(parsed) if parsed.tzinfo else parsed.replace(tzinfo=dt_util.UTC)
+
+
 def network_name(rec: dict[str, Any]) -> str | None:
     """The DNS or Bonjour name to show for a device, or None when it is no name at all
     (localhost, or a serial number such as an EV charger's)."""
@@ -266,6 +274,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             if placeholder_hostname(rec.get("hostname")):
                 rec.pop("hostname", None)
                 rec.pop("fqdn", None)
+        self._stamp_prefer_dns()
         # The hub tree from the last sweep, so the map looks the same after a restart while the
         # first sweep is still running.
         self._topology = Topology(hub_parent=dict(data.get("hub_parent") or {}))
@@ -290,10 +299,29 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         """Use new options without reloading the entry."""
         old_comm = self.opts.get(CONF_SNMP_COMMUNITY)
         self.opts = options_with_defaults(entry)
+        self._stamp_prefer_dns()
         self.update_interval = timedelta(seconds=self.opts[CONF_PING_INTERVAL])
         if self.opts.get(CONF_SNMP_COMMUNITY) != old_comm:
             self._force_probe = True
             self._force_sweep = True
+
+    def _stamp_prefer_dns(self) -> None:
+        """Save the moment Prefer DNS is first on. Done before the refresh that follows the change,
+        so devices that sweep finds count as found after it. Never moved once set."""
+        if self.opts.get(CONF_PREFER_DNS) and not self._prefer_dns_since:
+            self._prefer_dns_since = dt_util.utcnow().isoformat()
+            self._save()
+
+    def _mark_name_choice(self) -> None:
+        """Decide once per device whether it takes the network's name: only a device first seen
+        while Prefer DNS is on does. Saved on the record, so turning the option off and on again
+        never renames a device found while it was off."""
+        on, since = bool(self.opts.get(CONF_PREFER_DNS)), _parse_time(self._prefer_dns_since)
+        for rec in self._seen.values():
+            if "net_name" in rec:
+                continue
+            first = _parse_time(rec.get("first_seen"))
+            rec["net_name"] = bool(on and since and first and first > since)
 
     def request_sweep(self, probe: bool = False) -> None:
         """Run a discovery sweep (and optionally an SNMP probe) on the next update."""
@@ -904,22 +932,49 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         return (self._seen.get(mac) if mac else None) or {}
 
     def _hub_display_name(self, hub: dict[str, Any], rec: dict[str, Any]) -> str:
-        """The stored name, or a better one when the stored name is one NetOrbit made up.
+        """The stored name, or a better one when nobody chose the stored name.
 
-        With Prefer DNS on, a made-up name gives way to a name typed in Home Assistant, else to
-        the network's DNS/Bonjour name. Made up means the root's "Router" or a detected hub's
-        generated "<Vendor> switch AB:CD" form, and never a name a person typed in NetOrbit
-        (name_auto False). A name that came from another integration is not made up, even on a
-        hub that 0.4.0b1 marked name_auto: that flag was set on every detected hub.
+        A name typed in NetOrbit (name_auto False, or a hand-added hub from before name_auto
+        existed) always stays. Otherwise a name typed in Home Assistant wins. A made-up name
+        (see _made_up_hub_name) gives way to the network's DNS/Bonjour name with Prefer DNS on,
+        and a stored "localhost" from 0.4.0b1 is replaced by the name NetOrbit would give now.
+        A name from another integration is not made up, even on a hub that 0.4.0b1 marked
+        name_auto: that flag was set on every detected hub.
         """
         name = hub.get("name") or hub["id"]
-        if not self.opts.get(CONF_PREFER_DNS) or hub.get("name_auto") is False:
+        auto = hub.get("name_auto")
+        if auto is False or (
+            auto is None and hub.get("source", "manual") == "manual" and not (hub["id"] == ROOT_HUB_ID and name == "Router")
+        ):
             return name
-        made_up = name == "Router" if hub["id"] == ROOT_HUB_ID else generated_hub_name(name)
-        if not made_up:
+        mac = normalize_mac(hub.get("mac")) or rec.get("mac")
+        reg = self._registry.get(mac) if mac else None
+        if reg and reg.user_name:
+            return reg.user_name
+        if not self._made_up_hub_name(hub, name, mac, rec):
             return name
-        reg = self._registry.get(rec["mac"]) if rec.get("mac") else None
-        return (reg.user_name if reg else None) or network_name(rec) or name
+        if self.opts.get(CONF_PREFER_DNS) and network_name(rec):
+            return network_name(rec)
+        if placeholder_hostname(name):
+            return self._hub_name(mac, rec, hub.get("type")) if mac else hub["id"]
+        return name
+
+    @staticmethod
+    def _made_up_hub_name(hub: dict[str, Any], name: str, mac: str | None, rec: dict[str, Any]) -> bool:
+        """Exactly a name NetOrbit generated: the root's "Router", a detected hub's
+        "<Vendor> switch AB:CD", a device's "Device AB:CD" or "<Vendor> AB:CD" (a hub made from a
+        device takes its name), or the "localhost" 0.4.0b1 took from the network."""
+        if placeholder_hostname(name):
+            return True
+        if hub["id"] == ROOT_HUB_ID:
+            return name == "Router"
+        if generated_hub_name(name):
+            return True
+        if mac:
+            tail = mac[-5:].upper()
+            vendor = rec.get("vendor")
+            return name == f"Device {tail}" or bool(vendor and name == f"{vendor} {tail}")
+        return False
 
     # ----- layout ----------------------------------------------------------------
 
@@ -1041,14 +1096,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         return out
 
     def _prefers_network_name(self, rec: dict[str, Any]) -> bool:
-        """Prefer DNS is on and the device turned up after it was turned on."""
-        since, first = self._prefer_dns_since, rec.get("first_seen")
-        if not self.opts.get(CONF_PREFER_DNS) or not since or not first:
-            return False
-        try:
-            return datetime.fromisoformat(first) > datetime.fromisoformat(since)
-        except ValueError:
-            return False
+        """Prefer DNS is on and the device was first seen while it was on."""
+        return bool(self.opts.get(CONF_PREFER_DNS) and rec.get("net_name"))
 
     def _discovered_name(self, key: str, rec: dict[str, Any]) -> str:
         mac = rec.get("mac")
@@ -1077,11 +1126,7 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
         return fallback_name(mac, rec.get("ip"))
 
     def _build(self, now: datetime, alive_keys: set[str]) -> NetOrbitData:
-        if self.opts.get(CONF_PREFER_DNS) and not self._prefer_dns_since:
-            # First time on: everything known now keeps its name. Turning it off doesn't clear
-            # this, so turning it on again later never renames anything.
-            self._prefer_dns_since = now.isoformat()
-            self._save()
+        self._mark_name_choice()
         stale_after = timedelta(hours=self.opts[CONF_STALE_HOURS])
         hub_ids = {h["id"] for h in self.opts[CONF_HUBS]}
         nodes: dict[str, Node] = {}
