@@ -131,11 +131,38 @@ def guess_icon_from(name: str | None, vendor: str | None, default: str = "mdi:la
     return default
 
 
+def placeholder_hostname(name: str | None) -> bool:
+    """True for `localhost` and its variants (`localhost.localdomain`, `LOCALHOST.local`).
+
+    Some devices (TVs especially) announce themselves as localhost over Bonjour, and some
+    resolvers answer it for reverse DNS. It names nothing, so it counts as no name at all.
+    """
+    if not name:
+        return False
+    return name.strip().rstrip(".").split(".")[0].lower() == "localhost"
+
+
+def serial_like(name: str | None) -> bool:
+    """True for a hostname that is a serial number or code rather than a name.
+
+    An EV charger called "1234567 01 A B1C23456D78901" is mostly digits: at least eight of them,
+    and at least 60% of its letters and digits. Real names with a model number in them
+    ("Alexs iPhone 15 Pro", "esp32-1a2b3c") stay well under that.
+    """
+    if not name:
+        return False
+    chars = [c for c in name if c.isalnum()]
+    digits = sum(c.isdigit() for c in chars)
+    return digits >= 8 and digits >= 0.6 * len(chars)
+
+
 def short_hostname(name: str | None) -> str | None:
-    """Strip the domain from a reverse DNS name and ignore names that are just an IP."""
+    """Strip the domain from a reverse DNS name and ignore names that are just an IP or localhost."""
     if not name:
         return None
     name = name.strip().rstrip(".")
+    if placeholder_hostname(name):
+        return None
     try:
         ipaddress.ip_address(name)
         return None

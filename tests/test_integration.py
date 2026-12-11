@@ -595,26 +595,48 @@ async def test_internet_check_can_be_turned_off(hass: HomeAssistant, fake_net) -
     assert "1.1.1.1" not in pinged and "8.8.8.8" not in pinged
 
 
-async def test_prefer_dns_names(hass: HomeAssistant, fake_net) -> None:
-    """With the option on, the network's own name beats other integrations, and replaces made-up hub names."""
+async def test_prefer_dns_names(hass: HomeAssistant, fake_net, freezer: FrozenDateTimeFactory) -> None:
+    """Turning the option on keeps every name already on the map (apart from made-up hub names like
+    Router); devices first seen afterwards get the network's name ahead of other integrations' (#106)."""
     fake_net.alive = {GATEWAY, "192.0.2.11", "192.0.2.12"}
     fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", "192.0.2.11": MAC_B, "192.0.2.12": MAC_C}
     fake_net.dns = {GATEWAY: "edge.home.example.", "192.0.2.11": "printer-hall.home.example"}
     hass.states.async_set("device_tracker.p", "home", {"mac": MAC_B, "friendly_name": "Hall Printer"})
     entry = _entry("auto")
     await _setup(hass, entry)
+    coord = entry.runtime_data
     nodes = _node_states(hass)
     assert {"Router", "Hall Printer", "Device 53:0C"} <= set(nodes)
     assert nodes["Hall Printer"].attributes["fqdn"] == "printer-hall.home.example"
     assert nodes["Hall Printer"].attributes["hostname"] == "printer-hall"
     assert nodes["Router"].attributes["fqdn"] == "edge.home.example"
     assert nodes["Device 53:0C"].attributes["fqdn"] is None
+    assert coord._prefer_dns_since is None
 
+    freezer.tick(timedelta(minutes=1))
     hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": True})
     await hass.async_block_till_done()
     nodes = _node_states(hass)
-    assert {"edge", "printer-hall", "Device 53:0C"} <= set(nodes)
-    assert "Router" not in nodes and "Hall Printer" not in nodes
+    # The made-up root name switches; the printer, already on the map, keeps its name.
+    assert {"edge", "Hall Printer", "Device 53:0C"} <= set(nodes)
+    assert "Router" not in nodes and "printer-hall" not in nodes
+    since = coord._prefer_dns_since
+    assert since
+
+    # A device that turns up afterwards gets the network's name ahead of its tracker's.
+    MAC_D, MAC_E = "00:00:5e:00:53:0d", "00:00:5e:00:53:0e"
+    fake_net.alive |= {"192.0.2.13", "192.0.2.14"}
+    fake_net.arp.update({"192.0.2.13": MAC_D, "192.0.2.14": MAC_E})
+    fake_net.dns.update({"192.0.2.13": "laptop-ana.home.example", "192.0.2.14": "1234567-01-A-B1C23456D78901.home.example"})
+    hass.states.async_set("device_tracker.d", "home", {"mac": MAC_D, "friendly_name": "Office Laptop"})
+    freezer.tick(timedelta(minutes=1))
+    await hass.services.async_call(DOMAIN, "scan_now", {}, blocking=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    nodes = _node_states(hass)
+    assert "laptop-ana" in nodes and "Office Laptop" not in nodes
+    # A serial number is no name: the device gets the name it would get with no hostname.
+    assert "Device 53:0E" in nodes
+    assert nodes["Device 53:0E"].attributes["hostname"] == "1234567-01-A-B1C23456D78901"
 
     # A name a person typed is kept, for hubs and devices alike.
     await hass.services.async_call(DOMAIN, "update_hub", {"hub": "gateway", "name": "Core router"}, blocking=True)
@@ -624,10 +646,79 @@ async def test_prefer_dns_names(hass: HomeAssistant, fake_net) -> None:
     assert {"Core router", "Lobby printer"} <= set(nodes)
     assert next(h for h in entry.options["hubs"] if h["id"] == "gateway")["name_auto"] is False
 
-    # Clearing the device name goes back to the DNS name.
+    # Clearing the device name goes back to the name it had before.
     await hass.services.async_call(DOMAIN, "update_device", {"device": MAC_B, "name": ""}, blocking=True)
     await hass.async_block_till_done()
-    assert "printer-hall" in _node_states(hass)
+    assert "Hall Printer" in _node_states(hass)
+
+    # Off and on again: the saved moment stays, so nothing already there is renamed later.
+    for on in (False, True):
+        freezer.tick(timedelta(minutes=1))
+        hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": on})
+        await hass.async_block_till_done()
+    assert coord._prefer_dns_since == since
+    nodes = _node_states(hass)
+    assert {"Hall Printer", "laptop-ana"} <= set(nodes)
+
+
+async def test_prefer_dns_hub_names(hass: HomeAssistant, fake_net) -> None:
+    """Only hub names NetOrbit generated give way to the network's name. A detected hub named by
+    another integration keeps that name, even though 0.4.0b1 marked it name_auto (#106)."""
+    sw_mac, ap_mac = "00:00:5e:00:53:20", "00:00:5e:00:53:21"
+    fake_net.alive = {GATEWAY, "192.0.2.20", "192.0.2.21"}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", "192.0.2.20": sw_mac, "192.0.2.21": ap_mac}
+    fake_net.dns = {"192.0.2.20": "sw-core.home.example", "192.0.2.21": "ap-hall.home.example"}
+    hubs = [
+        {"id": "gateway", "name": "Router", "host": GATEWAY, "type": "router", "parent": None, "name_auto": True},
+        {"id": "core", "name": "Core Switch", "host": "192.0.2.20", "mac": sw_mac, "type": "switch",
+         "parent": "gateway", "source": "controller", "name_auto": True},
+        {"id": "ap", "name": "Acme access point 53:21", "host": "192.0.2.21", "mac": ap_mac, "type": "access_point",
+         "parent": "gateway", "source": "detected", "name_auto": True},
+    ]
+    await _setup(hass, _entry("auto", hubs=hubs, prefer_dns_names=True, auto_hubs=False))
+    names = set(_node_states(hass))
+    assert {"Core Switch", "ap-hall"} <= names
+    assert "Acme access point 53:21" not in names and "sw-core" not in names
+
+
+async def test_localhost_and_ha_names(hass: HomeAssistant, fake_net, hass_storage) -> None:
+    """"localhost" is no name, a stored one is dropped, and a name typed in Home Assistant beats
+    the network's name with Prefer DNS on (#104)."""
+    from homeassistant.helpers import device_registry as dr
+
+    MAC_D = "00:00:5e:00:53:0d"
+    fake_net.alive = {GATEWAY, "192.0.2.11", "192.0.2.12", "192.0.2.13"}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", "192.0.2.11": MAC_B, "192.0.2.12": MAC_C, "192.0.2.13": MAC_D}
+    fake_net.mdns = {"192.0.2.11": "localhost.local.", "192.0.2.13": "Den-Speaker.local."}
+    fake_net.dns = {"192.0.2.12": "LOCALHOST.localdomain."}
+    other = MockConfigEntry(domain="test", title="Cast")
+    other.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    dev = dev_reg.async_get_or_create(
+        config_entry_id=other.entry_id, connections={(dr.CONNECTION_NETWORK_MAC, MAC_D)}, name="Speaker 2"
+    )
+    dev_reg.async_update_device(dev.id, name_by_user="Den speaker")
+
+    entry = _entry("auto", prefer_dns_names=True)
+    entry.add_to_hass(hass)
+    # What 0.4.0b1 saved for the TV: "localhost" as its name.
+    hass_storage[f"{DOMAIN}.{entry.entry_id}"] = {
+        "version": 1, "minor_version": 1, "key": f"{DOMAIN}.{entry.entry_id}",
+        "data": {"initialized": True, "seen": {MAC_B: {
+            "mac": MAC_B, "ip": "192.0.2.11", "discovered": True, "first_seen": "2026-01-01T00:00:00+00:00",
+            "hostname": "localhost", "fqdn": "localhost.localdomain", "dns_version": 3,
+            "dns_checked": "2099-01-01T00:00:00+00:00",
+        }}},
+    }
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    nodes = _node_states(hass)
+    assert "localhost" not in nodes
+    assert nodes["Device 53:0B"].attributes["hostname"] is None
+    assert nodes["Device 53:0B"].attributes["fqdn"] is None
+    assert nodes["Device 53:0C"].attributes["hostname"] is None
+    # First seen after Prefer DNS went on, but the name typed in Home Assistant still wins.
+    assert "Den speaker" in nodes and "Den Speaker" not in nodes
 
 
 async def test_import_checks_managed_by_and_fields(hass: HomeAssistant, fake_net) -> None:
