@@ -12,7 +12,7 @@ import random
 import re
 import struct
 
-from .logic import useful_name
+from .logic import placeholder_hostname, useful_name
 
 MDNS_PORT = 5353
 _SERIAL_DIGITS = re.compile(r"\d{8,}")
@@ -80,6 +80,8 @@ def mdns_label(name: str | None) -> str | None:
     if not name:
         return None
     name = name.strip().rstrip(".")
+    if placeholder_hostname(name):
+        return None
     if name.lower().endswith(".local"):
         name = name[: -len(".local")]
     if "." in name:
