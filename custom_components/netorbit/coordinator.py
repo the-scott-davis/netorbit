@@ -1192,6 +1192,18 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
 
     # ----- lookups used by services, the options flow and AI tools ------------
 
+    def tracked_without_entry(self, key: str, opts: dict[str, Any] | None = None) -> bool:
+        """Whether discovery alone keeps this device on the map, with no entry of its own under `devices`.
+
+        True only in auto mode, for a device found on the network that isn't ignored or left out as a random MAC.
+        `opts` are the options about to be saved, when they differ from the ones in use.
+        """
+        opts = opts if opts is not None else self.opts
+        rec = self._seen.get(key)
+        if opts[CONF_MODE] != MODE_AUTO or not rec or not rec.get("discovered") or key in opts[CONF_IGNORED]:
+            return False
+        return not (opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(rec.get("mac")))
+
     def known_device(self, key: str) -> dict[str, Any] | None:
         return self._seen.get(key)
 

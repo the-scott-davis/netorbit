@@ -130,6 +130,19 @@ def assign(opts: dict[str, Any], keys: list[str], hub_id: str) -> dict[str, Any]
     return {"assigned": keys, "hub": hub_id}
 
 
+def drop_if_default(opts: dict[str, Any], key: str) -> bool:
+    """Remove a device's entry when nothing in it is something a person set, so the device counts as discovered
+    again instead of hand-added. Only call it for a device that is tracked without an entry: in manual mode, or for a
+    device added by address, the entry is what keeps it on the map. Returns whether the entry went."""
+    cfg = opts[CONF_DEVICES].get(key)
+    if cfg is None or cfg.get("tracked", True) is not True or cfg.get("sleepy"):
+        return False
+    if set(cfg) - {"tracked", "sleepy"}:
+        return False
+    del opts[CONF_DEVICES][key]
+    return True
+
+
 def reset_placement(opts: dict[str, Any], keys: list[str]) -> dict[str, Any]:
     """Forget manual placement so automatic sources (or the router) decide again."""
     for key in keys:

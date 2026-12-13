@@ -1254,6 +1254,74 @@ const BASE = (process.env.NETORBIT_PREVIEW || "http://localhost:8766").replace(/
     await bp.close();
   }
 
+  // 19. Balloon layout: a hub's label never sits on a hub or device, on a wide card or a narrow one (#105).
+  for (const s of ["hublabels", "full", "chain"]) {
+    for (const width of [1008, 400]) {
+      const lp = await browser.newPage({ viewport: { width, height: 1000 } });
+      lp.on("pageerror", (e) => { console.error("PAGE ERROR", e.message); process.exitCode = 1; });
+      await lp.goto(BASE + `/scripts/preview/index.html?s=${s}&cfg=` + encodeURIComponent(JSON.stringify({ layout: "balloon" })));
+      await lp.waitForFunction(() => window.ready);
+      const hits = await lp.evaluate(() => {
+        const root = document.querySelector("netorbit-card").shadowRoot;
+        const discs = [...root.querySelectorAll(".node circle.disc")].map((c) => {
+          const b = c.getBoundingClientRect();
+          return { k: c.closest(".node").dataset.key, x: b.x + b.width / 2, y: b.y + b.height / 2, r: b.width / 2 };
+        });
+        const out = [];
+        // The Internet node's label is left out: it sits inside the router's ring and is a separate issue.
+        root.querySelectorAll(".hlabels:not([data-k=internet])").forEach((g) => {
+          // Each line of the label on its own: the box round both lines also covers the empty corner beside the
+          // shorter one.
+          g.querySelectorAll("text").forEach((t) => {
+            const b = t.getBoundingClientRect();
+            discs.forEach((d) => {
+              if (d.k === g.dataset.k) return;
+              const nx = Math.max(b.left, Math.min(d.x, b.right)), ny = Math.max(b.top, Math.min(d.y, b.bottom));
+              if (Math.hypot(nx - d.x, ny - d.y) < d.r) out.push(`${t.textContent} over ${d.k}`);
+            });
+          });
+        });
+        return out;
+      });
+      assert.deepStrictEqual(hits, [], `${s} at ${width}px: hub labels clear of every node`);
+      await lp.close();
+    }
+  }
+  console.log("balloon hub labels ok");
+
+  // 20. A click that opens a popup hides the hover tooltip, and it stays hidden over that node while the popup is
+  // open, even when the map redraws; another node shows its own (#107).
+  {
+    const tp = await browser.newPage({ viewport: { width: 1008, height: 1100 } });
+    tp.on("pageerror", (e) => { console.error("PAGE ERROR", e.message); process.exitCode = 1; });
+    await tp.goto(BASE + "/scripts/preview/index.html?s=full");
+    await tp.waitForFunction(() => window.ready);
+    const tc = tp.locator("netorbit-card");
+    // The style the card sets, not the computed one, which fades in over a moment.
+    const tipShown = () => tc.locator(".tip").evaluate((t) => t.style.opacity === "1");
+    const keyOfT = (label) => tp.evaluate((l) => Object.values(window.NETORBIT_SCENARIOS.full).find((s) => s.attributes.label === l).attributes.node_key, label);
+    const nas = await keyOfT("NAS"), printer = await keyOfT("Printer");
+    const box = async (key) => { const b = await tc.locator(`.node[data-key="${key}"] circle.disc`).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+    let p = await box(nas);
+    await tp.mouse.move(p.x - 20, p.y - 20);
+    await tp.mouse.move(p.x, p.y, { steps: 4 });
+    assert.ok(await tipShown(), "hover shows the tooltip");
+    await tp.mouse.click(p.x, p.y);
+    assert.ok(await tc.locator(".pop.det").isVisible(), "the click opens the details popup");
+    assert.ok(!(await tipShown()), "the tooltip goes when the popup opens");
+    // The map redraws under the pointer (new data comes in); the node drawn again doesn't bring the tooltip back.
+    await tp.evaluate(() => { const c = document.querySelector("netorbit-card"); c._sig = ""; c.hass = c._hass; });
+    p = await box(nas);
+    await tp.mouse.move(p.x + 1, p.y + 1);
+    await tp.mouse.move(p.x, p.y);
+    assert.ok(!(await tipShown()), "still no tooltip over the same node after a redraw");
+    const q = await box(printer);
+    await tp.mouse.move(q.x, q.y, { steps: 6 });
+    assert.ok(await tipShown(), "another node shows its tooltip");
+    console.log("tooltip and popup ok");
+    await tp.close();
+  }
+
   await browser.close();
   console.log("ALL INTERACTIONS PASSED");
 })().catch((e) => { console.error(e); process.exit(1); });

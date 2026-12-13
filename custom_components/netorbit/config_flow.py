@@ -402,6 +402,9 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 if user_input.get("hub") in (None, AUTO_VALUE):
                     manage.reset_placement(self.opts, [key])
                 new_cfg["tracked"] = True
+                # Nothing set (the form saved as it was, or everything cleared): a discovered device stays discovered.
+                if coord and coord.tracked_without_entry(key, self.opts):
+                    manage.drop_if_default(self.opts, key)
                 return self._save()
         schema = vol.Schema({**self._device_fields(cfg), vol.Optional("stop_tracking", default=False): bool})
         return self.async_show_form(
