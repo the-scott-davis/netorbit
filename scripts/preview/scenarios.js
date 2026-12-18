@@ -127,6 +127,17 @@
       add("bed", ["Gaming PC:mdi:monitor"]);
       add("ap3", ["Phone A:mdi:cellphone", "Phone B:mdi:cellphone", "Tablet:mdi:tablet", "Laptop A:mdi:laptop", "Laptop B:mdi:laptop", "Phone C:mdi:cellphone"]);
     }), ["Device 3A:91"]),
+    // A switch with a long name and a ring of devices round it, as in #105: in the balloon layout its label used to
+    // sit on the first device of its ring.
+    hublabels: summary(build((hub, dev) => {
+      hub("gateway", "Router", "router", null);
+      hub("study", "Study Switch 8-Port", "switch", "gateway");
+      hub("ap", "Living Room AP", "access_point", "gateway");
+      const add = (parent, list) => list.forEach((s) => { const [l, ...ic] = s.split(":"); dev(l, ic.join(":"), parent); });
+      add("study", ["Desk Dock:mdi:laptop", "Monitor Hub:mdi:monitor", "NAS:mdi:nas", "Printer:mdi:printer", "Music Streamer:mdi:speaker", "Print Pi:mdi:raspberry-pi"]);
+      add("ap", ["Lounge TV:mdi:television", "Soundbar:mdi:soundbar", "Tablet:mdi:tablet", "Phone:mdi:cellphone", "Robot Vac:mdi:robot-vacuum"]);
+      add("gateway", ["Doorbell:mdi:doorbell-video", "Thermostat:mdi:thermostat"]);
+    }), []),
     novice: summary(build((hub, dev) => {
       hub("gateway", "Router", "router", null);
       hub("m1", "Mesh Node 2", "mesh_node", "gateway");

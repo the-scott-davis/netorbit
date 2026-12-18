@@ -350,6 +350,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
                     cfg = self.opts[CONF_DEVICES].setdefault(key, {})
                     cfg.update(cleaned)
                     cfg["tracked"] = True
+                    cfg["added"] = True
                     if host:
                         cfg["host"] = host
                     if key in self.opts[CONF_IGNORED]:
@@ -402,6 +403,9 @@ class NetOrbitOptionsFlow(OptionsFlow):
                 if user_input.get("hub") in (None, AUTO_VALUE):
                     manage.reset_placement(self.opts, [key])
                 new_cfg["tracked"] = True
+                # Nothing set (the form saved as it was, or everything cleared): a discovered device stays discovered.
+                if coord and coord.tracked_without_entry(key, self.opts):
+                    manage.drop_if_default(self.opts, key)
                 return self._save()
         schema = vol.Schema({**self._device_fields(cfg), vol.Optional("stop_tracking", default=False): bool})
         return self.async_show_form(
@@ -415,7 +419,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
             return self.async_abort(reason="no_new_devices")
         if user_input is not None:
             for key in user_input.get("track", []):
-                self.opts[CONF_DEVICES].setdefault(key, {})["tracked"] = True
+                self.opts[CONF_DEVICES].setdefault(key, {}).update(tracked=True, added=True)
             for key in user_input.get("ignore", []):
                 if key not in user_input.get("track", []) and key not in self.opts[CONF_IGNORED]:
                     self.opts[CONF_IGNORED].append(key)

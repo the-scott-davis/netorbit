@@ -147,6 +147,41 @@ test("balloon: unknown parents, loops, a big access point and a bare router all 
   assert.ok(bare.pos.r && bare.view.w > 0);
 });
 
+test("balloon: a hub's label never sits on a hub, a device or another label (#105)", () => {
+  // Random networks with short and long hub names, drawn for a wide and a narrow card. Before the fix about 4 in 10
+  // hub labels touched a node.
+  let seed = 11;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const touches = (b, x, y, r) => Math.hypot(Math.max(b.x0, Math.min(x, b.x1)) - x, Math.max(b.y0, Math.min(y, b.y1)) - y) < r;
+  const meets = (a, b) => Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0) && Math.min(a.y1, b.y1) > Math.max(a.y0, b.y0);
+  let checked = 0;
+  for (let t = 0; t < 60; t++) {
+    const defs = [["r", null]];
+    const counts = { r: Math.floor(rnd() * 6) };
+    const hubs = Math.floor(rnd() * 9);
+    for (let i = 0; i < hubs; i++) { defs.push([`h${i}`, i < 2 ? "r" : `h${Math.floor(rnd() * i)}`]); counts[`h${i}`] = Math.floor(rnd() * 14); }
+    const m = model(defs, counts);
+    const long = rnd() < 0.3;
+    Object.values(m.hubs).forEach((h) => { h.kind = "hub"; h.hub_type = h.key === "r" ? "router" : "switch"; h.label = h.key === "r" ? "Router" : long ? `Office switch upstairs ${h.key}` : `Switch ${h.key}`; });
+    m.devices.forEach((d, i) => { d.kind = "device"; d.status = "online"; d.label = `${d.label} device`.slice(0, 6 + (i * 7) % 18); });
+    for (const aspect of [0.7, 2.2]) {
+      const D = netorbitDraw(m, {}, { layout: "balloon", aspect });
+      const labels = D.scene.hubLabels.filter((l) => l.box);
+      for (const l of labels) {
+        checked++;
+        const where = `network ${t}, aspect ${aspect}: ${l.text}`;
+        for (const n of D.scene.nodes) if (n.k !== l.k) assert.ok(!touches(l.box, n.x, n.y, n.r), `${where} over ${n.k}`);
+        for (const o of labels) if (o !== l) assert.ok(!meets(o.box, l.box), `${where} over the label of ${o.k}`);
+        for (const d of D.scene.devLabels) {
+          const len = d.text.length * d.size * 0.56, a = (d.rot * Math.PI) / 180, dir = d.anchor === "end" ? -1 : 1;
+          for (let u = 2; u < len; u += 4) assert.ok(!touches(l.box, d.x + dir * u * Math.cos(a), d.y + dir * u * Math.sin(a), d.size * 0.35), `${where} over the label of ${d.k}`);
+        }
+      }
+    }
+  }
+  assert.ok(checked > 400, "enough hub labels checked");
+});
+
 test("balloon: drawn labels run out from the device's own hub", () => {
   const m = chain();
   const D = netorbitDraw(m, {}, { layout: "balloon" });

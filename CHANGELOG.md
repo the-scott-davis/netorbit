@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Balloon layout: a hub's label no longer sits on a device in its own ring** (#105). The layout now keeps room for each hub's label in the gap its devices leave towards the hub above it (the router gets a gap of its own), and the label goes in that gap at whatever angle it points. Balloon maps come out a little bigger to make the room.
+- **The details popup no longer shows with the hover tooltip beside it** (#107). Clicking a node hides the tooltip until the pointer leaves that node.
+- **The name row reads "Network name"** in the tooltip and the details popup, since the name can come from DNS or Bonjour (#107).
+- **Editing a discovered device and clearing it again leaves it discovered** (#107). An edit that leaves nothing set, such as saving the Edit form unchanged, or putting a device back to automatic placement, no longer turns it into a hand-added device for good. In manual tracking mode, and for a device you chose to track (Track, Add device, a pasted client list), the entry stays, so the device stays tracked if you switch to manual mode later.
+
 ## 0.4.0b1
 
 ### Added

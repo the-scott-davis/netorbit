@@ -120,6 +120,9 @@ async def reset(hass, entry, coord, devices: list[str]) -> dict[str, Any]:
     keys, missing = _devices(coord, devices)
     opts = _opts(coord)
     manage.reset_placement(opts, keys)
+    for key in keys:
+        if coord.tracked_without_entry(key, opts):
+            manage.drop_if_default(opts, key)
     await _save(hass, entry, coord, opts)
     return {"reset": [_name(coord, k) for k in keys], "not_found": missing}
 
@@ -264,6 +267,10 @@ async def update_device(
     manage.set_fields(cfg, managed_by, fields)
     if key in opts[CONF_IGNORED]:
         opts[CONF_IGNORED].remove(key)
+    # An edit that leaves nothing set (or sets nothing, like saving the card's form unchanged) doesn't make a
+    # discovered device hand-added.
+    if coord.tracked_without_entry(key, opts):
+        manage.drop_if_default(opts, key)
     await _save(hass, entry, coord, opts)
     return {"device": (name or "").strip() or _name(coord, key)}
 
@@ -274,7 +281,7 @@ EXPORT_VERSION = 1
 def export_config(coord: NetOrbitCoordinator) -> dict[str, Any]:
     """Everything a person has set up, keyed by MAC, so it can be backed up or moved."""
     opts = coord.opts
-    keep = ("name", "icon", "hub", "sleepy", "tracked", "host", "placed_at", "managed_by", "fields")
+    keep = ("name", "icon", "hub", "sleepy", "tracked", "added", "host", "placed_at", "managed_by", "fields")
     hub_keep = ("id", "name", "type", "parent", "parent_locked", "host", "mac", "source", "name_auto", "managed_by", "fields")
     return {
         "netorbit_export": EXPORT_VERSION,
@@ -372,6 +379,8 @@ async def track(hass, entry, coord, mac: str | None = None, ip: str | None = Non
     opts = _opts(coord)
     cfg = opts[CONF_DEVICES].setdefault(key, {})
     cfg["tracked"] = True
+    # A person chose to track it: the entry stays even when nothing else is set (see manage.drop_if_default).
+    cfg["added"] = True
     if ip:
         cfg["host"] = ip
     if fields.get("name") is not None:

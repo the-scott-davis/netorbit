@@ -744,3 +744,79 @@ async def test_managed_by_and_fields(hass: HomeAssistant, fake_net) -> None:
     diag = await async_get_config_entry_diagnostics(hass, entry)
     assert all("Rack" not in str(n) and "Core switch" not in str(n) for n in diag["nodes"])
     assert any(n["field_count"] == 2 and n["has_managed_by"] for n in diag["nodes"])
+
+
+async def test_clearing_edits_leaves_a_discovered_device_discovered(hass: HomeAssistant, fake_net) -> None:
+    """An edit that leaves nothing set doesn't turn a discovered device into a hand-added one (#107)."""
+    fake_net.alive = {GATEWAY, "192.0.2.10", "192.0.2.11"}
+    fake_net.arp = {"192.0.2.10": MAC_A, "192.0.2.11": MAC_B}
+    entry = _entry("auto")
+    await _setup(hass, entry)
+
+    async def update(**data):
+        await hass.services.async_call(DOMAIN, "update_device", {"device": MAC_B, **data}, blocking=True)
+        await hass.async_block_till_done()
+
+    def source() -> str:
+        return next(s for s in _node_states(hass).values() if s.attributes.get("mac") == MAC_B.upper()).attributes["source"]
+
+    async def exported() -> dict:
+        return (await hass.services.async_call(DOMAIN, "export_config", {}, blocking=True, return_response=True))["devices"]
+
+    assert source() == "discovered"
+
+    # The card's Edit form saved without a change sends an empty Managed by and no fields.
+    await update(managed_by="", fields={})
+    assert source() == "discovered"
+    assert MAC_B not in await exported()
+
+    # Set something, then clear all of it again.
+    await update(name="Hall printer", managed_by="Office IT", fields={"Location": "Hall"}, sleepy=True)
+    assert source() == "manual"
+    await update(name="", managed_by="", fields={"Location": None}, sleepy=False)
+    assert source() == "discovered"
+    assert MAC_B not in await exported()
+
+    # Placed by hand, then given back to automatic placement.
+    await hass.services.async_call(DOMAIN, "assign_device", {"device": [MAC_B], "hub": "gateway"}, blocking=True)
+    await hass.async_block_till_done()
+    assert source() == "manual"
+    await hass.services.async_call(DOMAIN, "reset_placement", {"device": [MAC_B]}, blocking=True)
+    await hass.async_block_till_done()
+    assert source() == "discovered"
+    assert MAC_B not in await exported()
+
+    # A discovered device someone chose to track keeps its entry, so it stays tracked if the mode changes to manual.
+    await hass.services.async_call(DOMAIN, "track_device", {"mac": MAC_B}, blocking=True)
+    await hass.async_block_till_done()
+    await update(managed_by="", fields={})
+    await hass.services.async_call(DOMAIN, "reset_placement", {"device": [MAC_B]}, blocking=True)
+    await hass.async_block_till_done()
+    assert MAC_B in await exported()
+
+    # A device given only by hand (a pasted list) and never seen on the network keeps its entry too.
+    await hass.services.async_call(DOMAIN, "import_client_list", {"hub": "gateway", "text": MAC_C}, blocking=True)
+    await hass.async_block_till_done()
+    await hass.services.async_call(DOMAIN, "reset_placement", {"device": [MAC_C]}, blocking=True)
+    await hass.async_block_till_done()
+    assert MAC_C in await exported()
+
+    # A random MAC is only on the map because someone tracked it: its entry stays.
+    await hass.services.async_call(DOMAIN, "track_device", {"mac": MAC_A}, blocking=True)
+    await hass.async_block_till_done()
+    await hass.services.async_call(DOMAIN, "update_device", {"device": MAC_A, "managed_by": "", "fields": {}}, blocking=True)
+    await hass.async_block_till_done()
+    assert MAC_A in await exported()
+
+
+async def test_clearing_edits_in_manual_mode_keeps_the_device(hass: HomeAssistant, fake_net) -> None:
+    """In manual mode a device's entry is what tracks it, so clearing its edits leaves it on the map."""
+    fake_net.alive = {GATEWAY, "192.0.2.11"}
+    fake_net.arp = {"192.0.2.11": MAC_B}
+    entry = _entry("manual")
+    await _setup(hass, entry)
+    await hass.services.async_call(DOMAIN, "track_device", {"mac": MAC_B, "name": "Printer"}, blocking=True)
+    await hass.services.async_call(DOMAIN, "update_device", {"device": MAC_B, "name": "", "managed_by": "", "fields": {}}, blocking=True)
+    await hass.async_block_till_done()
+    assert MAC_B in entry.options["devices"]
+    assert any(s.attributes.get("mac") == MAC_B.upper() for s in _node_states(hass).values())

@@ -235,13 +235,72 @@ function noGrid(discs) {
   };
 }
 
+/** A hub's label as drawn: the name, the line under it, and the size of the box the two take. The balloon layout
+ * keeps room for this box, and the drawing places it. */
+function noHubLabel(h, model, cfg) {
+  const isNew = h.kind === "newhub", isGroup = h.kind === "group", isUp = h.kind === "uphub";
+  let sub = isNew
+    ? `${(model.devices || []).filter((d) => d.kind === "new").length} waiting`
+    : isUp ? "Up a level"
+    : isGroup ? `${h.count} devices`
+    : (cfg && cfg.show_ip && h.ip) ? h.ip : (NO_HUB_TYPE[h.hub_type] || "");
+  if (String(sub).toLowerCase() === String(h.label).toLowerCase()) sub = "";
+  const shown = noTrunc(h.label, 26);
+  const w = Math.max(String(shown).length * (isGroup ? 7.4 : 8.6), String(sub).length * 6.8) + 10;
+  return { shown, sub, w, hgt: sub ? 38 : 22 };
+}
+
+/** Where a hub's label may go in the balloon layout, as discs in the hub's own frame (hub at 0,0, its parent towards
+ * -x): a w x hgt box just clear of the hub (radius r) along -x. The label is level on the finished map, so in the hub's
+ * frame it is turned by however much the hub ends up turned: `turn` in degrees, give or take 10, or any turn at all
+ * when that isn't known yet. */
+function noLabelZone(r, w, hgt, turn) {
+  // One row of discs along the box, no more than 16 apart, each big enough to cover the box's full height there.
+  const n = Math.max(1, Math.ceil(w / 16)), step = w / n;
+  const us = Array.from({ length: n }, (_, i) => -w / 2 + step * (i + 0.5));
+  // Turned in steps of 10 degrees; between two steps a corner moves at most this much more.
+  const rad = Math.hypot(hgt / 2, step / 2) + (Math.hypot(w, hgt) / 2) * Math.sin((5 * Math.PI) / 180) + 2;
+  const seen = new Set();
+  const out = [];
+  const turns = turn == null ? [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170] : [turn - 10, turn, turn + 10];
+  for (const deg of turns) {
+    const b = (deg * Math.PI) / 180, cb = Math.cos(b), sb = Math.sin(b);
+    // Out along -x until the whole box is clear of the hub and its halo. The hub, seen from the middle of the box
+    // and in the box's own axes, is at (t cos b, -t sin b).
+    let t = 0;
+    for (; t < 400; t += 2) {
+      const hx = t * cb, hy = -t * sb;
+      if (Math.hypot(hx - Math.max(-w / 2, Math.min(hx, w / 2)), hy - Math.max(-hgt / 2, Math.min(hy, hgt / 2))) >= r + 11) break;
+    }
+    us.forEach((u) => {
+      // Most turns cover much the same ground: one disc per 8 x 8 square, in its middle and enough bigger to cover
+      // any disc there.
+      const x = Math.round((-t + u * cb) / 8) * 8, y = Math.round((u * sb) / 8) * 8, k = x + "," + y;
+      if (!seen.has(k)) { seen.add(k); out.push([x, y, rad + 5.7]); }
+    });
+  }
+  return out;
+}
+
 /** Balloon layout: every hub sits in the middle of its own ring of devices, and child hubs branch away from their
  * parent, each in a wedge wide enough for everything below it. A chain of switches becomes a line of hubs instead of
  * piling up beside the router, and a busy access point gets a circle of its own. Returns what netorbitLayout does,
  * plus the centre each device's ring is drawn around (ox, oy) and the part of the map to show (view). The map is
  * turned to suit the card's shape (opts.aspect, width over height). Pure; exported for tests. */
 function netorbitBalloonLayout(model, opts) {
+  // Each hub keeps room for its label in the gap its devices leave towards its parent. How much room depends on how
+  // the hub ends up turned on the map, which is only known once the map is laid out. So lay it out once keeping room
+  // for any turn, then again keeping room for about the turn each hub got, with the map turned the same way. A hub
+  // that ends up turned a little differently still finds a clear spot when its label is drawn (netorbitDraw).
+  const first = noBalloonPass(model, Object.assign({}, opts, { turns: null, rot: null }));
+  const turns = {};
+  Object.keys(model.hubs).forEach((h) => { if (first.pos[h]) turns[h] = (-first.pos[h].a * 180) / Math.PI; });
+  return noBalloonPass(model, Object.assign({}, opts, { turns, rot: first.rot }));
+}
+
+function noBalloonPass(model, opts) {
   const o = Object.assign({ gap: 38, ring: 72, maxRing: 240, clear: 78, link: 110, pad: 16, back: 1.25, chars: 22, charW: 7, aspect: 1.5, margin: 34 }, opts || {});
+  if (!o.label) o.label = (hh) => noHubLabel(hh, model, {});
   const { hubs, root, devices } = model;
   const kidsHub = {};
   const kidsDev = {};
@@ -275,7 +334,33 @@ function netorbitBalloonLayout(model, opts) {
     const kids = children[h];
     const B = {};
     kids.forEach((c) => (B[c] = size(c)));
-    const A = h === root ? Math.PI * 2 : Math.PI * 2 - o.back;
+    // Room for the hub's own label, in the gap its devices leave towards its parent (the middle hub keeps the same
+    // gap for it, on a side of its own). The gap is as wide as it takes for no device, or the start of its label, to
+    // reach into the room kept for the label (noLabelZone).
+    const hl = o.label(hubs[h]);
+    const hr = h === root ? 32 : hubs[h].kind === "group" ? 19 : 25;
+    const zone = noLabelZone(hr, hl.w, hl.hgt, o.turns ? o.turns[h] : null);
+    const zoneGrid = noGrid(zone);
+    const gapFor = (R) => {
+      let half = h === root ? 0.2 : o.back / 2;
+      const hits = (a) => {
+        const cx = Math.cos(a), cy = Math.sin(a);
+        if (zoneGrid.hits([R * cx, R * cy, 20], 2)) return true;
+        for (let t = R + 30; t < R + 30 + 3 * 14; t += 14) if (zoneGrid.hits([t * cx, t * cy, 8], 2)) return true;
+        return false;
+      };
+      while (half < 1.4 && (hits(Math.PI + half) || hits(Math.PI - half))) half += 0.02;
+      return 2 * half;
+    };
+    // The middle hub is bigger, so its ring sits a little wider. A long label that would need most of the circle
+    // widens the ring instead, where the gap it needs is narrower.
+    let minRing = h === root ? o.ring + 26 : o.ring;
+    let back = h === root ? 0.4 : o.back;
+    if (devs.length) {
+      back = gapFor(minRing);
+      while (back > 2.6 && minRing < o.maxRing) { minRing += 12; back = gapFor(minRing); }
+    }
+    const A = Math.PI * 2 - back;
     // The closest a child can sit: all of it ahead of this hub, clear of this hub's own disc.
     const near = {};
     kids.forEach((c) => (near[c] = Math.max(...B[c].map((b) => b[2] - b[0])) + o.clear));
@@ -291,8 +376,6 @@ function netorbitBalloonLayout(model, opts) {
     // Child hubs take the angle they need as close in as they fit; the devices share what's left, on a ring as wide
     // as that takes. Only when the devices would need a very wide ring do the child hubs move further out (each
     // further out needs a narrower wedge). Widening the ring is cheap, while pushing a whole branch out is not.
-    // The middle hub is bigger and has no gap towards a parent for its label, so its ring sits a little wider.
-    const minRing = h === root ? o.ring + 26 : o.ring;
     let ring = minRing;
     let far = 1;
     const kidNeed = (c) => wedge(c, near[c] * far).need;
@@ -319,7 +402,7 @@ function netorbitBalloonLayout(model, opts) {
     devs.slice(half).forEach((d) => items.push({ d, need: (o.gap / ring) * stretch }));
     // Angles in this hub's frame: round from just past the parent's direction (pi) to just before it again. A child
     // whose branch is lopsided is turned so the branch sits in the middle of its wedge.
-    let at = h === root ? -Math.PI / 2 : Math.PI + o.back / 2;
+    let at = Math.PI + back / 2;
     items.forEach((it) => { it.a = at + it.need / 2 - (it.c ? (it.up - it.lo) / 2 : 0); at += it.need; });
     // What a device covers here: its disc, and its label as a row of small discs out to the end of the text.
     const devBits = (it) => {
@@ -350,7 +433,7 @@ function netorbitBalloonLayout(model, opts) {
     const inLink = [];
     if (h !== root) for (let t = 72; t < 260; t += 16) inLink.push([-t, 0, 3]);
     const clearOf = (it) => {
-      const others = [[0, 0, 56]].concat(inLink);
+      const others = [[0, 0, 56]].concat(inLink, zone);
       items.forEach((jt) => { if (jt !== it) others.push(...(jt.d ? devBits(jt) : kidBits(jt).concat(linkBits(jt)))); });
       return noGrid(others);
     };
@@ -376,7 +459,7 @@ function netorbitBalloonLayout(model, opts) {
     }
     // What this branch covers, in this hub's frame: the hub and its label, each device and its label, and every
     // child branch where it goes.
-    const bits = [[0, 0, 56]];
+    const bits = [[0, 0, 56]].concat(zone);
     items.forEach((it) => bits.push(...(it.d ? devBits(it) : kidBits(it))));
     plan[h] = { ring, items };
     return bits;
@@ -419,6 +502,8 @@ function netorbitBalloonLayout(model, opts) {
   // Turn the map so it fills the card best: the largest scale that fits a box of the card's shape.
   let best = null;
   for (let i = 0; i < 24; i++) {
+    // The second pass keeps the first pass's turn, which the room kept for each label assumes.
+    if (o.rot != null && Math.abs((i * Math.PI) / 12 - o.rot) > 1e-9) continue;
     const rot = (i * Math.PI) / 12;
     const e = extent(rot);
     const fit = Math.min(o.aspect / (e.x1 - e.x0), 1 / (e.y1 - e.y0));
@@ -438,7 +523,7 @@ function netorbitBalloonLayout(model, opts) {
   const view = { x: e.x0 - o.margin - Math.max(0, minW - w) / 2, y: e.y0 - o.margin - Math.max(0, minH - h) / 2, w: Math.max(w, minW), h: Math.max(h, minH) };
   // Keep the shape of the card where the map is longer one way, so it never comes out as a thin strip.
   if (view.w / view.h < o.aspect) { const nw = view.h * o.aspect; view.x -= (nw - view.w) / 2; view.w = nw; }
-  return { pos, slots: [], N: devices.length, arc: o.gap, kidsHub, depth, view, balloon: true, maxChars: o.chars };
+  return { pos, slots: [], N: devices.length, arc: o.gap, kidsHub, depth, view, balloon: true, maxChars: o.chars, rot: best.rot };
 }
 
 /** One hub's branch on its own: that hub as the root, with every hub and device below it, and the hub above it as a
@@ -494,7 +579,7 @@ function netorbitDraw(model, cfg, opts) {
   cfg = cfg || {};
   opts = opts || {};
   const { hubs, devices, root } = model;
-  const L = opts.layout === "balloon" ? netorbitBalloonLayout(model, { aspect: opts.aspect }) : netorbitLayout(model, {});
+  const L = opts.layout === "balloon" ? netorbitBalloonLayout(model, { aspect: opts.aspect, label: (h) => noHubLabel(h, model, cfg) }) : netorbitLayout(model, {});
   const pos = L.pos;
   const C = pos[root];
   const col = (s) => (s === "group" ? "#64748b" : (NO_STATUS[s] || NO_STATUS.unknown).color);
@@ -570,17 +655,9 @@ function netorbitDraw(model, cfg, opts) {
     const isUp = h.kind === "uphub";
     const r = isRoot ? 32 : isGroup ? 19 : 25;
     const c = col(isNew ? "new" : isUp ? "group" : h.status);
-    let sub = isNew
-      ? `${devices.filter((d) => d.kind === "new").length} waiting`
-      : isUp ? "Up a level"
-      : isGroup ? `${h.count} devices`
-      : (cfg.show_ip && h.ip) ? h.ip : (NO_HUB_TYPE[h.hub_type] || "");
-    if (String(sub).toLowerCase() === String(h.label).toLowerCase()) sub = "";
     // Label below, above, right or left: the first side whose text box doesn't touch another
     // label, a hub or a nearby device. Otherwise the side that overlaps least.
-    const shown = noTrunc(h.label, 26);
-    const w = Math.max(String(shown).length * (isGroup ? 7.4 : 8.6), String(sub).length * 6.8) + 10;
-    const hgt = sub ? 38 : 22;
+    const { shown, sub, w, hgt } = noHubLabel(h, model, cfg);
     const box = (s) => {
       const x0 = s.anchor === "middle" ? s.x - w / 2 : s.anchor === "start" ? s.x : s.x - w;
       return { x0, y0: s.y1 - 16, x1: x0 + w, y1: s.y1 - 16 + hgt };
@@ -615,10 +692,26 @@ function netorbitDraw(model, cfg, opts) {
       { side: "left", x: p.x - r - 10, y1: p.y - 2, anchor: "end" },
     ];
     if (L.balloon) {
-      // Try the side facing the parent first: devices leave a gap there, and only the link to the parent crosses it.
+      // A hub's own ring leaves only a gap towards its parent (or, for the middle hub, the one the layout keeps for
+      // it), and that gap is rarely straight below, above or to one side. So look all the way round: the label as
+      // close to the hub as it can sit in each direction, nearest the gap first. Below, above and to the sides stay
+      // in the list, for a hub whose ring is empty.
       const back = p.a + Math.PI;
-      const dir = { below: Math.PI / 2, above: -Math.PI / 2, right: 0, left: Math.PI };
-      sides.sort((s, t) => Math.cos(dir[t.side] - back) - Math.cos(dir[s.side] - back));
+      const ring = [];
+      for (let i = 0; i < 72; i++) {
+        const a = back + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * (Math.PI / 36);
+        const ux = Math.cos(a), uy = Math.sin(a);
+        // Out along the direction until the whole box is clear of the hub and its halo.
+        let t = 0;
+        const clearR = r + 11;
+        for (; t < 400; t += 2) {
+          const cx = p.x + t * ux, cy = p.y + t * uy;
+          const nx = Math.max(cx - w / 2, Math.min(p.x, cx + w / 2)), ny = Math.max(cy - hgt / 2, Math.min(p.y, cy + hgt / 2));
+          if (Math.hypot(nx - p.x, ny - p.y) >= clearR) break;
+        }
+        ring.push({ side: "around", x: p.x + t * ux, y1: p.y + t * uy - hgt / 2 + 16, anchor: "middle", turn: Math.ceil(i / 2) });
+      }
+      sides.unshift(...ring);
     } else if (!(isRoot || p.y >= C.y - 4)) sides.unshift(sides.splice(1, 1)[0]);
     const fixed = isRoot && rootBelow;
     const pick = fixed ? sides[0] : (sides.find((s) => cost(s) === 0) || sides.reduce((a, s) => (cost(s) < cost(a) ? s : a)));
@@ -638,7 +731,7 @@ function netorbitDraw(model, cfg, opts) {
       `<text x="${lx.toFixed(1)}" y="${ly1.toFixed(1)}" class="hlab ${isGroup || isUp ? "glab" : ""}" style="text-anchor:${anchor}">${noEsc(shown)}</text>` +
       (sub ? `<text x="${lx.toFixed(1)}" y="${ly2.toFixed(1)}" class="hsub" style="text-anchor:${anchor}">${noEsc(sub)}</text>` : "") +
       `</g>`;
-    scene.hubLabels.push({ k: h.key, x: lx, y: ly1, y2: ly2, text: shown, sub, anchor, group: isGroup });
+    scene.hubLabels.push({ k: h.key, x: lx, y: ly1, y2: ly2, text: shown, sub, anchor, group: isGroup, box: box(pick) });
   });
 
   devices.forEach((d) => {
@@ -2190,13 +2283,20 @@ class NetOrbitCard extends HTMLElement {
       if (!n) return;
       el.addEventListener("mouseenter", (ev) => {
         if (this._drag) return;
+        // Clicked to open a popup: the popup shows the same details, so no tooltip beside it. The map redraws while
+        // the popup is open, and the node drawn again under the pointer gets a mouseenter of its own; the hold
+        // outlasts that and ends only when the pointer leaves the node.
+        if (this._tipHold === n.key) return;
         tip.innerHTML = this._tipHtml(n, hubs, col);
         // Placed now as well, for a map redrawn under a pointer that hasn't moved since.
         place(tip, ev, 230, 170);
         tip.style.opacity = "1";
       });
       el.addEventListener("mousemove", (ev) => place(tip, ev, 230, 170));
-      el.addEventListener("mouseleave", () => (tip.style.opacity = "0"));
+      el.addEventListener("mouseleave", () => {
+        tip.style.opacity = "0";
+        if (this._tipHold === n.key) this._tipHold = null;
+      });
 
       el.addEventListener("pointerdown", (ev) => {
         if (!this._edit || n.kind !== "device") return;
@@ -2270,6 +2370,8 @@ class NetOrbitCard extends HTMLElement {
         // The click that ends a long-press isn't a tap.
         if (this._pressed && Date.now() - this._pressed < 1500) { this._pressed = 0; return; }
         if (this._edit && n.kind === "device") return; // handled by pointer events
+        tip.style.opacity = "0";
+        this._tipHold = n.key;
         if (n.suggested && this._isAdmin()) { this._suggestPopup(n, ev, wrap, place); return; }
         if (n.kind === "new") { this._newPopup(n, ev, wrap, place); return; }
         if (n.kind === "more") { this._morePopup(n, ev, wrap, place); return; }
@@ -2430,7 +2532,7 @@ class NetOrbitCard extends HTMLElement {
       (n.ip ? `<div><span class="k">IP</span>${noEsc(n.ip)}</div>` : "") +
       (n.mac ? `<div><span class="k">MAC</span>${noEsc(n.mac)}</div>` : "") +
       (n.vendor ? `<div><span class="k">Maker</span>${noEsc(n.vendor)}</div>` : "") +
-      ((n.fqdn || n.hostname) && (n.fqdn || n.hostname) !== n.label ? `<div><span class="k">DNS name</span>${noEsc(n.fqdn || n.hostname)}</div>` : "") +
+      ((n.fqdn || n.hostname) && (n.fqdn || n.hostname) !== n.label ? `<div><span class="k">Network name</span>${noEsc(n.fqdn || n.hostname)}</div>` : "") +
       (via ? `<div><span class="k">Via</span>${noEsc(via)}</div>` : "") +
       (n.managed_by ? `<div><span class="k">Managed by</span>${noEsc(noTrunc(n.managed_by, 40))}</div>` : "") +
       (n.kind === "device" && n.placement ? `<div><span class="k">Placed</span>${noEsc(NO_PLACEMENT[n.placement] || n.placement)}</div>` : "") +
@@ -2759,7 +2861,8 @@ class NetOrbitCard extends HTMLElement {
   // `keep`: the state of the same popup before a redraw (see _detailsState), to open it again where it was.
   _detailsPopup(n, ev, wrap, place, hubs, all, col, keep = null) {
     const admin = this._isAdmin();
-    const dns = n.fqdn || n.hostname;
+    // "Network name", not "DNS name": the hostname comes from reverse DNS or, failing that, from Bonjour.
+    const netName = n.fqdn || n.hostname;
     const via = n.kind === "hub" ? (hubs[n.parent] ? hubs[n.parent].label : "") : (hubs[n.link] && hubs[n.link].kind === "hub" ? hubs[n.link].label : "");
     const row = (k, v) => (v ? `<span class="k">${noEsc(k)}</span><span class="v">${v}</span>` : "");
     const link = noLink(n.managed_by, all);
@@ -2771,7 +2874,7 @@ class NetOrbitCard extends HTMLElement {
     const what = n.kind === "hub" ? (NO_HUB_TYPE[n.hub_type] || "Hub") : "Device";
     const html =
       `<b>${noEsc(n.label)}</b><div class="muted">${noEsc(what)} · <span style="color:${col(n.status)}">${(NO_STATUS[n.status] || NO_STATUS.unknown).label}</span>${n.sleepy ? " · allowed to sleep" : ""}</div>` +
-      `<div class="kv">${row("DNS name", dns && dns !== n.label ? noEsc(dns) : "")}${row("IP", noEsc(n.ip))}${row("MAC", noEsc(n.mac))}${row("Maker", noEsc(n.vendor))}</div>` +
+      `<div class="kv">${row("Network name", netName && netName !== n.label ? noEsc(netName) : "")}${row("IP", noEsc(n.ip))}${row("MAC", noEsc(n.mac))}${row("Maker", noEsc(n.vendor))}</div>` +
       `<div class="sec">Connection</div><div class="kv">${row("Via", noEsc(via))}${n.kind === "device" ? row("Placed", noEsc(NO_PLACEMENT[n.placement] || n.placement || "")) : ""}</div>` +
       (managed || fields ? `<div class="sec">Fields</div><div class="kv">${row("Managed by", managed)}${fields}</div>` : "") +
       `<div class="sec">History</div><div class="kv">${row("First seen", n.first_seen ? noEsc(noRel(n.first_seen)) : "")}${row("Last seen", n.status === "online" ? "now" : noEsc(noRel(n.last_seen)))}${n.ip_changes ? row("IP changes", String(n.ip_changes)) : ""}</div>` +
