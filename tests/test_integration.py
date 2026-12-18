@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 from custom_components.netorbit.const import DOMAIN
 
@@ -687,6 +688,38 @@ async def test_prefer_dns_names_a_device_found_in_the_same_refresh(hass: HomeAss
     hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": True})
     await hass.async_block_till_done(wait_background_tasks=True)
     assert "laptop-ana" in _node_states(hass)
+
+
+async def test_prefer_dns_new_device_event_uses_the_map_name(hass: HomeAssistant, fake_net, freezer: FrozenDateTimeFactory) -> None:
+    """With Prefer DNS on, the new-device event names a device the way the map does."""
+    fake_net.alive = {GATEWAY}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01"}
+    await _setup(hass, _entry("auto", prefer_dns_names=True))
+    events = async_capture_events(hass, "netorbit_new_device")
+    freezer.tick(timedelta(minutes=1))
+    fake_net.alive.add("192.0.2.13")
+    fake_net.arp["192.0.2.13"] = "00:00:5e:00:53:0d"
+    fake_net.dns["192.0.2.13"] = "laptop-ana.home.example"
+    hass.states.async_set("device_tracker.d", "home", {"mac": "00:00:5e:00:53:0d", "friendly_name": "Office Laptop"})
+    await hass.services.async_call(DOMAIN, "scan_now", {}, blocking=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "laptop-ana" in _node_states(hass)
+    assert [e.data["name"] for e in events] == ["laptop-ana"]
+
+
+async def test_name_choice_moves_with_a_device_rekeyed_to_its_mac(hass: HomeAssistant, fake_net) -> None:
+    """A device added by IP keeps its Prefer DNS name choice when it is re-keyed to its MAC,
+    even if the option is off at that moment."""
+    fake_net.alive = {GATEWAY}
+    fake_net.arp = {GATEWAY: "00:00:5e:00:53:01"}
+    entry = _entry("auto")
+    await _setup(hass, entry)
+    coord = entry.runtime_data
+    coord._seen["ip:192.0.2.13"] = {"first_seen": "2026-01-01T00:00:00+00:00", "net_name": True}
+    opts = {**coord.opts, "devices": {"ip:192.0.2.13": {"name": ""}}, "ignored": []}
+    mac = "00:00:5e:00:53:0d"
+    assert coord._follow_dhcp(opts, {}, {"192.0.2.13": mac}, dt_util.utcnow())
+    assert coord._seen[mac]["net_name"] is True
 
 
 async def test_prefer_dns_hub_names(hass: HomeAssistant, fake_net) -> None:

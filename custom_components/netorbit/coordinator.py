@@ -536,6 +536,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             self._save()
 
             if not first_run:
+                # Decide the name choice for new devices now, so the event carries the name the
+                # map will show (with Prefer DNS on, the network's).
+                self._mark_name_choice()
                 for key in fresh:
                     rec = self._seen[key]
                     self.hass.bus.async_fire(
@@ -634,6 +637,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             for f in ("last_seen", "first_seen"):
                 if old.get(f) and (not rec.get(f) or (f == "last_seen" and old[f] > rec[f])):
                     rec[f] = old[f]
+            if "net_name" in old and "net_name" not in rec:
+                # The name choice was made once, for the device: it moves with it to its MAC.
+                rec["net_name"] = old["net_name"]
             if key in opts[CONF_IGNORED]:
                 opts[CONF_IGNORED].remove(key)
                 opts[CONF_IGNORED].append(mac)
