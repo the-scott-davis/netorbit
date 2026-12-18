@@ -961,16 +961,25 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
             return name
         if self.opts.get(CONF_PREFER_DNS) and network_name(rec):
             return network_name(rec)
-        if placeholder_hostname(name):
-            return self._hub_name(mac, rec, hub.get("type")) if mac else hub["id"]
+        if placeholder_hostname(name) or serial_like(name):
+            # A "localhost" or serial number 0.4.0b1 took from the network: the name NetOrbit
+            # would give this hub now. A hub made from a device takes the device's name, as it
+            # did when it was made.
+            if hub["id"] == ROOT_HUB_ID:
+                return "Router"
+            if not mac:
+                return fallback_name(None, hub.get("host"))
+            if hub.get("source", "manual") == "manual":
+                return self._discovered_name(mac, self._seen.get(mac) or rec)
+            return self._hub_name(mac, rec, hub.get("type"))
         return name
 
     @staticmethod
     def _made_up_hub_name(hub: dict[str, Any], name: str, mac: str | None, rec: dict[str, Any]) -> bool:
         """Exactly a name NetOrbit generated: the root's "Router", a detected hub's
         "<Vendor> switch AB:CD", a device's "Device AB:CD" or "<Vendor> AB:CD" (a hub made from a
-        device takes its name), or the "localhost" 0.4.0b1 took from the network."""
-        if placeholder_hostname(name):
+        device takes its name), or a "localhost" or serial number 0.4.0b1 took from the network."""
+        if placeholder_hostname(name) or serial_like(name):
             return True
         if hub["id"] == ROOT_HUB_ID:
             return name == "Router"

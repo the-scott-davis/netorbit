@@ -748,7 +748,7 @@ async def test_hub_names_from_devices_localhost_and_ha(hass: HomeAssistant, fake
     with Prefer DNS off too (#104, #106)."""
     from homeassistant.helpers import device_registry as dr
 
-    macs = {n: f"00:00:5e:00:53:{n}" for n in ("30", "31", "32", "33")}
+    macs = {n: f"00:00:5e:00:53:{n}" for n in ("30", "31", "32", "33", "34", "35")}
     fake_net.alive = {GATEWAY, *(f"192.0.2.{n}" for n in macs)}
     fake_net.arp = {GATEWAY: "00:00:5e:00:53:01", **{f"192.0.2.{n}": m for n, m in macs.items()}}
     fake_net.dns = {"192.0.2.30": "ap-garage.home.example"}
@@ -769,18 +769,24 @@ async def test_hub_names_from_devices_localhost_and_ha(hass: HomeAssistant, fake
         hub("31", "localhost", source="detected", name_auto=True),  # what 0.4.0b1 could store
         hub("32", "Acme switch 53:32", source="detected", name_auto=True),
         hub("33", "Rack switch", source="manual", name_auto=False),
+        hub("34", "1234567 01 A B1C23456D78901", source="detected", name_auto=True),  # a serial from 0.4.0b1
+        hub("35", "localhost", source="manual", name_auto=True),  # made from a device 0.4.0b1 named localhost
+        # No MAC and nothing answering at its address: never shown by its internal id.
+        {"id": "h36", "name": "localhost", "host": "192.0.2.36", "type": "switch", "parent": "gateway",
+         "source": "detected", "name_auto": True},
     ]
     entry = _entry("auto", hubs=hubs, auto_hubs=False)
     await _setup(hass, entry)
     names = set(_node_states(hass))
     # Prefer DNS off: the made-up device name stays, localhost goes, the HA name wins, the typed name stays.
-    assert {"Device 53:30", "Switch 53:31", "Garage switch", "Rack switch"} <= names
-    assert "localhost" not in names
+    assert {"Device 53:30", "Switch 53:31", "Garage switch", "Rack switch", "Switch 53:34", "Device 53:35",
+            "Device 192.0.2.36"} <= names
+    assert "localhost" not in names and "h36" not in names and "1234567 01 A B1C23456D78901" not in names
 
     hass.config_entries.async_update_entry(entry, options={**entry.options, "prefer_dns_names": True})
     await hass.async_block_till_done()
     names = set(_node_states(hass))
-    assert {"ap-garage", "Switch 53:31", "Garage switch", "Rack switch"} <= names
+    assert {"ap-garage", "Switch 53:31", "Garage switch", "Rack switch", "Switch 53:34", "Device 53:35"} <= names
 
 
 async def test_prefer_dns_survives_a_naive_timestamp(hass: HomeAssistant, fake_net, hass_storage) -> None:
