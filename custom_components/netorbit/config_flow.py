@@ -350,6 +350,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
                     cfg = self.opts[CONF_DEVICES].setdefault(key, {})
                     cfg.update(cleaned)
                     cfg["tracked"] = True
+                    cfg["added"] = True
                     if host:
                         cfg["host"] = host
                     if key in self.opts[CONF_IGNORED]:
@@ -418,7 +419,7 @@ class NetOrbitOptionsFlow(OptionsFlow):
             return self.async_abort(reason="no_new_devices")
         if user_input is not None:
             for key in user_input.get("track", []):
-                self.opts[CONF_DEVICES].setdefault(key, {})["tracked"] = True
+                self.opts[CONF_DEVICES].setdefault(key, {}).update(tracked=True, added=True)
             for key in user_input.get("ignore", []):
                 if key not in user_input.get("track", []) and key not in self.opts[CONF_IGNORED]:
                     self.opts[CONF_IGNORED].append(key)

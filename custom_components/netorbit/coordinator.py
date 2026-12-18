@@ -419,6 +419,8 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
                     if key not in ignored and not self._is_hub_address(mac, ip):
                         fresh.append(key)
                 rec["mac"] = mac
+                # Found on the network now, not only given by hand.
+                rec.pop("seeded", None)
                 if ip in local:
                     rec["local"] = True
                 if rec.get("ip") and rec["ip"] != ip:
@@ -1195,12 +1197,16 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def tracked_without_entry(self, key: str, opts: dict[str, Any] | None = None) -> bool:
         """Whether discovery alone keeps this device on the map, with no entry of its own under `devices`.
 
-        True only in auto mode, for a device found on the network that isn't ignored or left out as a random MAC.
+        True only in auto mode, for a device a sweep found on the network that isn't ignored or left out as a random
+        MAC.
         `opts` are the options about to be saved, when they differ from the ones in use.
         """
         opts = opts if opts is not None else self.opts
         rec = self._seen.get(key)
         if opts[CONF_MODE] != MODE_AUTO or not rec or not rec.get("discovered") or key in opts[CONF_IGNORED]:
+            return False
+        # Given by hand (seed_device) and not seen on the network since: only its entry keeps it on the map.
+        if rec.get("seeded"):
             return False
         return not (opts[CONF_IGNORE_RANDOM_MAC] and is_random_mac(rec.get("mac")))
 
@@ -1293,7 +1299,9 @@ class NetOrbitCoordinator(DataUpdateCoordinator[NetOrbitData]):
     def seed_device(self, mac: str | None, ip: str | None) -> str:
         """Remember a device given by hand (for example from a pasted list) even if no sweep found it yet."""
         key = normalize_mac(mac) or f"ip:{ip}"
-        rec = self._seen.setdefault(key, {"first_seen": dt_util.utcnow().isoformat(), "discovered": bool(normalize_mac(mac))})
+        rec = self._seen.setdefault(
+            key, {"first_seen": dt_util.utcnow().isoformat(), "discovered": bool(normalize_mac(mac)), "seeded": True}
+        )
         if normalize_mac(mac):
             rec["mac"] = normalize_mac(mac)
         if ip:

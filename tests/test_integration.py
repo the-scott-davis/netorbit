@@ -786,6 +786,21 @@ async def test_clearing_edits_leaves_a_discovered_device_discovered(hass: HomeAs
     assert source() == "discovered"
     assert MAC_B not in await exported()
 
+    # A discovered device someone chose to track keeps its entry, so it stays tracked if the mode changes to manual.
+    await hass.services.async_call(DOMAIN, "track_device", {"mac": MAC_B}, blocking=True)
+    await hass.async_block_till_done()
+    await update(managed_by="", fields={})
+    await hass.services.async_call(DOMAIN, "reset_placement", {"device": [MAC_B]}, blocking=True)
+    await hass.async_block_till_done()
+    assert MAC_B in await exported()
+
+    # A device given only by hand (a pasted list) and never seen on the network keeps its entry too.
+    await hass.services.async_call(DOMAIN, "import_client_list", {"hub": "gateway", "text": MAC_C}, blocking=True)
+    await hass.async_block_till_done()
+    await hass.services.async_call(DOMAIN, "reset_placement", {"device": [MAC_C]}, blocking=True)
+    await hass.async_block_till_done()
+    assert MAC_C in await exported()
+
     # A random MAC is only on the map because someone tracked it: its entry stays.
     await hass.services.async_call(DOMAIN, "track_device", {"mac": MAC_A}, blocking=True)
     await hass.async_block_till_done()
