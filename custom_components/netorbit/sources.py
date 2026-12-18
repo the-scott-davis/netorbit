@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
@@ -22,6 +22,9 @@ class RegistryInfo:
     # Only a device tracker's own device knows this MAC: its maker and model are kept, but it
     # says nothing about whether the client is network gear.
     tracker_only: bool = False
+    # The name a person typed in Home Assistant's device settings (name_by_user), if any. It
+    # beats every name NetOrbit finds on the network, whatever Prefer DNS is set to.
+    user_name: str | None = None
 
 
 def _entry_ids(dev: dr.DeviceEntry) -> list[str]:
@@ -87,17 +90,20 @@ def registry_by_mac(hass: HomeAssistant) -> dict[str, RegistryInfo]:
         if _is_tracker_only(ent_reg, dev):
             # Of the name only one the user gave the tracker's device counts. The tracker's own
             # name still comes through `tracker_names_by_mac` while the tracker is on.
-            info = RegistryInfo(useful_name(dev.name_by_user), dev.model, dev.manufacturer, domain, tracker_only=True)
+            user = useful_name(dev.name_by_user)
+            info = RegistryInfo(user, dev.model, dev.manufacturer, domain, tracker_only=True, user_name=user)
             for mac in macs:
                 old = trackers.get(mac)
                 trackers[mac] = info if old is None else RegistryInfo(
                     old.name or info.name, old.model or info.model,
                     old.manufacturer or info.manufacturer, old.domain or info.domain, tracker_only=True,
+                    user_name=old.user_name or info.user_name,
                 )
             continue
+        user = useful_name(dev.name_by_user)
         info = RegistryInfo(
-            name=useful_name(dev.name_by_user) or useful_name(dev.name),
-            model=dev.model, manufacturer=dev.manufacturer, domain=domain,
+            name=user or useful_name(dev.name),
+            model=dev.model, manufacturer=dev.manufacturer, domain=domain, user_name=user,
         )
         for mac in macs:
             old = out.get(mac)
@@ -108,10 +114,15 @@ def registry_by_mac(hass: HomeAssistant) -> dict[str, RegistryInfo]:
             # media renderer, say). Prefer network integrations, then a real name.
             if domain in NETWORK_DOMAINS and old.domain not in NETWORK_DOMAINS:
                 out[mac] = RegistryInfo(info.name or old.name, info.model or old.model,
-                                        info.manufacturer or old.manufacturer, domain)
+                                        info.manufacturer or old.manufacturer, domain,
+                                        user_name=info.user_name or old.user_name)
             elif old.name is None and info.name:
                 out[mac] = RegistryInfo(info.name, old.model or info.model,
-                                        old.manufacturer or info.manufacturer, old.domain)
+                                        old.manufacturer or info.manufacturer, old.domain,
+                                        user_name=old.user_name or info.user_name)
+            elif info.user_name and not old.user_name:
+                # A name typed on any of the MAC's devices is still the person's choice.
+                out[mac] = replace(old, user_name=info.user_name)
     # A tracker's device only fills in what no other device says about the MAC.
     for mac, info in trackers.items():
         old = out.get(mac)
@@ -119,7 +130,8 @@ def registry_by_mac(hass: HomeAssistant) -> dict[str, RegistryInfo]:
             out[mac] = info
         else:
             out[mac] = RegistryInfo(old.name or info.name, old.model or info.model,
-                                    old.manufacturer or info.manufacturer, old.domain)
+                                    old.manufacturer or info.manufacturer, old.domain,
+                                    user_name=old.user_name or info.user_name)
     return out
 
 

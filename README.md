@@ -184,7 +184,7 @@ Under the integration's **Configure** menu:
 
 **Managed by and extra fields** are free text on any hub or device: a link to its admin page, the name of the switch or controller that manages it (the map jumps there), a location, a serial number, who owns it. Tap the device on the map to read them, and *Edit* (admins) to change them; `netorbit.update_device` and `netorbit.update_hub` set them too.
 
-**Prefer DNS and Bonjour names** (off by default) puts the name your network gives a device first, before what other integrations call it, and uses it for hubs NetOrbit named itself, such as *Router*. Anything you renamed yourself keeps your name.
+**Prefer DNS and Bonjour names** (off by default) puts the name your network gives a device first, before what other integrations call it, for devices found after you turn it on, and uses it for hubs NetOrbit named itself, such as *Router*. Everything already on the map keeps its name, and anything you renamed yourself, in NetOrbit or in Home Assistant, keeps your name.
 
 **Allowed to sleep** is for TVs, consoles and anything else that's off a lot. They still show their status but never fire the stale event.
 

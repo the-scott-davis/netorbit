@@ -202,3 +202,40 @@ def test_entry_ids_old_and_new_registry():
     assert _entry_ids(SimpleNamespace(config_entry_id="abc", config_entries={"abc", "old"})) == ["abc"]
     assert _entry_ids(SimpleNamespace(config_entry_id=None)) == []
     assert sorted(_entry_ids(SimpleNamespace(config_entries={"a", "b"}))) == ["a", "b"]
+
+
+@pytest.mark.parametrize("name", ["localhost", "LOCALHOST", "localhost.", "localhost.localdomain", "localhost.local", "Localhost.LocalDomain."])
+def test_localhost_is_no_name(name):
+    from custom_components.netorbit.logic import placeholder_hostname, short_hostname
+    from custom_components.netorbit.mdns import mdns_label
+
+    assert placeholder_hostname(name)
+    assert short_hostname(name) is None
+    assert mdns_label(name) is None
+
+
+def test_localhost_lookalikes_are_names():
+    from custom_components.netorbit.logic import placeholder_hostname, short_hostname
+
+    assert not placeholder_hostname("localhost-tv") and short_hostname("localhost-tv.home.example") == "localhost-tv"
+    assert not placeholder_hostname(None) and not placeholder_hostname("")
+
+
+@pytest.mark.parametrize(
+    ("name", "serial"),
+    [
+        ("1234567 01 A B1C23456D78901", True),
+        ("1234567-01-A-B1C23456D78901", True),
+        ("SN20231104553", True),
+        ("Alexs iPhone 15 Pro", False),
+        ("esp32-1a2b3c", False),
+        ("PS5 1A2B3C", False),
+        ("printer-hall", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_serial_like(name, serial):
+    from custom_components.netorbit.logic import serial_like
+
+    assert serial_like(name) is serial
